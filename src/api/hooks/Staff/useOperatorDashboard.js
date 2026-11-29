@@ -301,6 +301,16 @@ export function useFleetsTab({ onRefresh }) {
   const [manageMsg, setManageMsg] = useState('');
   const [manageSaving, setManageSaving] = useState(false);
   const [fleetForm, setFleetForm] = useState({ plate_number: '', bus_company_name: '', body_no: '', seated_capacity: '', fleet_type: 'public', vehicle_class: '', operating_start_time: '06:00', operating_end_time: '22:00' });
+  // 2026-11-29 (user): the body number is given automatically; the form shows the one the next bus gets.
+  const [nextBodyNo, setNextBodyNo] = useState('');
+  const loadNextBodyNo = useCallback(async () => {
+    try {
+      const res = await OperatorService.getNextBodyNumber();
+      setNextBodyNo(res?.data?.body_no || '');
+    } catch {
+      setNextBodyNo('');
+    }
+  }, []);
 
   const refreshFleetLocations = useCallback(async () => {
     try {
@@ -384,7 +394,7 @@ export function useFleetsTab({ onRefresh }) {
       await OperatorService.createFleet({
         plate_number: fleetForm.plate_number,
         bus_company_name: fleetForm.bus_company_name || '',
-        body_no: fleetForm.body_no || '',
+        // 2026-11-29 (user): no body number is sent; the server gives the next one (B-0001, MS-0001).
         seated_capacity: Number(fleetForm.seated_capacity),
         fleet_type: fleetForm.fleet_type,
         vehicle_class: fleetForm.vehicle_class || null,
@@ -432,6 +442,7 @@ export function useFleetsTab({ onRefresh }) {
     clearManageMsg: () => setManageMsg(''),
     manageSaving,
     fleetForm, setFleetForm,
+    nextBodyNo, loadNextBodyNo,
     refreshFleetLocations,
     statusToProgress,
     statusLabel,

@@ -57,3 +57,21 @@ export function evenLegs(times) {
 
 /** "Outbound" for legs 1, 3, 5... and "Inbound" for 2, 4, 6... (index from 0). */
 export const legDirectionLabel = (index) => (index % 2 === 0 ? 'Outbound' : 'Inbound');
+
+/** A full "HH:MM" time (a time box gives "" until the time is complete). */
+export const isFullTime = (value) => /^([01]\d|2[0-3]):[0-5]\d$/.test(String(value ?? ''));
+
+/**
+ * 2026-11-29 (user): the legs after `fromIndex` take the planner's times (the route's travel time + the turnaround,
+ * rounded up to the half hour). A leg the planner could not time (unknown travel time, or after midnight) keeps what it
+ * had, so nothing is invented. The legs up to `fromIndex` are never changed.
+ */
+export function fillLaterLegs(times, fromIndex, plannedLegs) {
+  const list = Array.isArray(times) ? [...times] : [];
+  const planned = Array.isArray(plannedLegs) ? plannedLegs : [];
+  for (let i = fromIndex + 1; i < list.length; i += 1) {
+    const leg = planned[i - fromIndex];
+    if (leg && isFullTime(leg.suggested_departure) && !leg.spills_into_next_day) list[i] = leg.suggested_departure;
+  }
+  return list;
+}

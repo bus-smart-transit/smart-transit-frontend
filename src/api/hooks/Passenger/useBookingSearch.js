@@ -68,6 +68,8 @@ export function useBookingStops(originStopId, originCode = '') {
     tripsPerPage: origins.meta?.trips_per_page ?? null,
     // Batch 54 (user): [{ key, label }] for the trips page's bus type filter, from the server.
     busTypes: Array.isArray(origins.meta?.bus_types) ? origins.meta.bus_types : [],
+    // 2026-11-29 (user): [{ company_id, company_name }] for the Bus company search.
+    companies: Array.isArray(origins.meta?.companies) ? origins.meta.companies : [],
     destinationGroups: destinationsReady ? destinations.groups : [],
     loadingOrigins: !origins.ready,
     loadingDestinations: destinationKey !== null && !destinationsReady,
@@ -148,8 +150,8 @@ export function useDepartures({ enabled, originStopId, destinationStopId, date, 
  */
 // Batch 52 item 1: `town` or `province` lists the trips you can board in that area; `prefer` is its stop ids nearest
 // first, measured on the device (the position itself is never sent).
-export function useAvailableTrips({ enabled = true, from = '', to = '', date = '', page = 1, perPage = null, seatType = 'seated', town = '', province = '', prefer = '', busType = '' }) {
-  const key = enabled ? [from, to, date, page, perPage ?? '', seatType, town, province, prefer, busType].join('|') : null
+export function useAvailableTrips({ enabled = true, from = '', to = '', date = '', page = 1, perPage = null, seatType = 'seated', town = '', province = '', prefer = '', busType = '', company = '' }) {
+  const key = enabled ? [from, to, date, page, perPage ?? '', seatType, town, province, prefer, busType, company].join('|') : null
   const [result, setResult] = useState({ key: null, data: null, error: '' })
   // 2026-11-27 (user): the list is asked for again every minute and on coming back to the tab (TRIPS_REFRESH_MS).
   const tick = useRefreshTick(Boolean(key))
@@ -163,6 +165,7 @@ export function useAvailableTrips({ enabled = true, from = '', to = '', date = '
     if (date) params.date = date
     if (perPage) params.per_page = perPage
     if (busType) params.bus_type = busType
+    if (company) params.company = company
     if (town) params.town = town
     else if (province) params.province = province
     if ((town || province) && prefer) params.prefer = prefer
@@ -197,8 +200,8 @@ export function useAvailableTrips({ enabled = true, from = '', to = '', date = '
  * none there, the province; with none there either, every trip. `shown` says which ({ level: 'town'|'province'|'all',
  * name }) and `note` says it in plain words when it had to widen. `area` = { town, province, prefer } or null.
  */
-export function useAreaTrips({ enabled = true, area = null, date = '', perPage = null, seatType = 'seated' }) {
-  const key = enabled && area ? [area.town, area.province, area.prefer, date, perPage ?? '', seatType].join('|') : null
+export function useAreaTrips({ enabled = true, area = null, date = '', perPage = null, seatType = 'seated', company = '' }) {
+  const key = enabled && area ? [area.town, area.province, area.prefer, date, perPage ?? '', seatType, company].join('|') : null
   const [result, setResult] = useState({ key: null, data: null, shown: null, note: '', error: '' })
   const tick = useRefreshTick(Boolean(key))
 
@@ -208,6 +211,7 @@ export function useAreaTrips({ enabled = true, area = null, date = '', perPage =
     const base = { seat_type: seatType, page: 1 }
     if (date) base.date = date
     if (perPage) base.per_page = perPage
+    if (company) base.company = company
     const steps = [
       area.town ? { level: 'town', name: area.town, params: { town: area.town, prefer: area.prefer || undefined } } : null,
       area.province ? { level: 'province', name: area.province, params: { province: area.province, prefer: area.prefer || undefined } } : null,

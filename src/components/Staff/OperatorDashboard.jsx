@@ -21,7 +21,8 @@ import { showToast } from '../../utils/toastStore'
 import { alertBusText } from '../../utils/crewAlerts'
 import { CancelTripModal } from './TripCancellationsPanel'
 import LegTimeSuggestion from './LegTimeSuggestion'
-import { addRoundTrip, evenLegs, legDirectionLabel, removeRoundTrip } from '../../utils/legPlanning'
+import { addRoundTrip, evenLegs, fillLaterLegs, isFullTime, legDirectionLabel, removeRoundTrip } from '../../utils/legPlanning'
+import useAutoLegTimes from '../../api/hooks/Staff/useAutoLegTimes'
 import ScheduleRangePreview from './Schedule/ScheduleRangePreview'
 import CrewShiftTimes from './Operator/CrewShiftTimes'
 import { isRangeSchedule, rangeDayCount } from '../../utils/scheduleRange'
@@ -222,6 +223,7 @@ function ScheduleServiceModal({ state, drivers, conductors }) {
   const today = getBusinessToday()
   const [bookingWindow, setBookingWindow] = useState(null)
   const { drivers: dateDrivers, conductors: dateConductors, loading: loadingDateDrivers, error: dateDriversError } = useDateDrivers(showModal && form.trip_date ? form.trip_date : '', drivers, conductors)
+  const planLegs = useAutoLegTimes()
   useEffect(() => {
     if (!showModal) return undefined
     let cancelled = false
@@ -258,12 +260,31 @@ function ScheduleServiceModal({ state, drivers, conductors }) {
     afternoon: ['12:00', '14:30', '17:00', '19:30'],
   }
 
+  const legsOf = (values) => (Array.isArray(values.leg_departure_times) ? values.leg_departure_times : defaultLegTimesByBlock[values.block_type] || defaultLegTimesByBlock.morning)
+
+  // 2026-11-29 (user): the legs after a changed one fill in by themselves from the route's travel time and the
+  // turnaround, rounded up to the half hour (7:00 -> 8:30 on a one-hour route). Every time can still be changed.
+  const refillAfter = async (fromIndex, times, changes = {}) => {
+    const values = { ...form, ...changes }
+    if (!values.route_id || !values.trip_date || !isFullTime(times[fromIndex]) || fromIndex >= times.length - 1) return
+    const legs = await planLegs({ routeId: values.route_id, date: values.trip_date, serviceType: values.service_type, fromIndex, time: times[fromIndex], count: times.length - fromIndex })
+    if (!legs) return
+    setForm((prev) => {
+      const current = legsOf(prev)
+      return current[fromIndex] === times[fromIndex] ? { ...prev, leg_departure_times: fillLaterLegs(current, fromIndex, legs) } : prev
+    })
+  }
+
   const updateLegTime = (index, value) => {
-    setForm((prev) => ({
-      ...prev,
-      leg_departure_times: (Array.isArray(prev.leg_departure_times) ? prev.leg_departure_times : defaultLegTimesByBlock[prev.block_type] || defaultLegTimesByBlock.morning)
-        .map((time, i) => (i === index ? value : time)),
-    }))
+    const times = legsOf(form).map((time, i) => (i === index ? value : time))
+    setForm((prev) => ({ ...prev, leg_departure_times: legsOf(prev).map((time, i) => (i === index ? value : time)) }))
+    void refillAfter(index, times)
+  }
+
+  // A change to what the travel time depends on (route, day, service) times the legs again from the first.
+  const changeAndRetime = (changes) => {
+    setForm((prev) => ({ ...prev, ...changes }))
+    void refillAfter(0, legsOf({ ...form, ...changes }), changes)
   }
 
   if (!showModal) return null
@@ -290,7 +311,7 @@ function ScheduleServiceModal({ state, drivers, conductors }) {
           <div className="mt-2 flex flex-wrap gap-3" data-testid="service-type">
             {[['regular', 'Regular', 'Stops at every stop'], ['express', 'Non-stop', 'First and last stop only']].map(([value, label, hint]) => (
               <label key={value} className={`flex min-w-48 flex-1 cursor-pointer items-start gap-2 rounded-xl border px-3 py-2.5 text-sm ${form.service_type === value ? 'border-teal-500 bg-teal-50' : 'border-slate-200 bg-white hover:bg-slate-50'}`}>
-                <input type="radio" name="service_type" value={value} checked={(form.service_type || 'regular') === value} onChange={() => setForm(p => ({ ...p, service_type: value }))} className="mt-0.5 accent-teal-600" />
+                <input type="radio" name="service_type" value={value} checked={(form.service_type || 'regular') === value} onChange={() => changeAndRetime({ service_type: value })} className="mt-0.5 accent-teal-600" />
                 <span><span className="block font-semibold text-slate-900">{label}</span><span className="block text-xs text-slate-500">{hint}</span></span>
               </label>
             ))}
@@ -299,7 +320,7 @@ function ScheduleServiceModal({ state, drivers, conductors }) {
 
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
           <Field label="Route" required info="Every schedule runs out and back on this route, so it starts and ends at the first stop.">
-            <select aria-label="Route" value={form.route_id} onChange={e => setForm(p => ({ ...p, route_id: e.target.value }))} required className={fieldClass} data-testid="schedule-route">
+            <select aria-label="Route" value={form.route_id} onChange={e => changeAndRetime({ route_id: e.target.value })} required className={fieldClass} data-testid="schedule-route">
               <option value="">Select a route...</option>
               {(scheduleRoutes || []).map(route => (
                 <option key={route.route_id} value={route.route_id}>{route.route_name}</option>
@@ -313,7 +334,7 @@ function ScheduleServiceModal({ state, drivers, conductors }) {
           </Field>
           {/* Phase B (§4.13): the same block on every day From..To; a To date equal to From (or empty) is one day. */}
           {/* 2026-11-24 (user): past days cannot be picked (the server refuses them too). */}
-          <Field label="From" type="date" value={form.trip_date} min={today} onChange={e => setForm(p => ({...p, trip_date: e.target.value}))} required hint={form.trip_date && form.trip_date < today ? 'The date cannot be in the past.' : bookingWindowWarning(form.trip_date, bookingWindow)} />
+          <Field label="From" type="date" value={form.trip_date} min={today} onChange={e => changeAndRetime({ trip_date: e.target.value })} required hint={form.trip_date && form.trip_date < today ? 'The date cannot be in the past.' : bookingWindowWarning(form.trip_date, bookingWindow)} />
           <Field label="To (optional)">
             <input
               type="date"
@@ -344,11 +365,10 @@ function ScheduleServiceModal({ state, drivers, conductors }) {
             <Field label="Shift" required>
               <select
                 value={form.block_type}
-                onChange={e => setForm(p => ({
-                  ...p,
+                onChange={e => changeAndRetime({
                   block_type: e.target.value,
                   leg_departure_times: defaultLegTimesByBlock[e.target.value] || defaultLegTimesByBlock.morning,
-                }))}
+                })}
                 className={fieldClass}
               >
                 <option value="morning">Morning shift</option>
@@ -368,11 +388,17 @@ function ScheduleServiceModal({ state, drivers, conductors }) {
                 />
               ))}
             </div>
+            <p className="text-xs text-slate-500" data-testid="legs-auto-note">Change a leg and the legs after it fill in by themselves from the route&apos;s travel time and the turnaround, on the half hour. You can still change any time.</p>
             {/* 2026-11-21 (user): legs come in pairs, out and back, so the bus ends where it started. */}
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                onClick={() => setForm((prev) => ({ ...prev, leg_departure_times: addRoundTrip(Array.isArray(prev.leg_departure_times) ? prev.leg_departure_times : defaultLegTimesByBlock[prev.block_type] || defaultLegTimesByBlock.morning) }))}
+                onClick={() => {
+                  const before = legsOf(form)
+                  const times = addRoundTrip(before)
+                  setForm((prev) => ({ ...prev, leg_departure_times: addRoundTrip(legsOf(prev)) }))
+                  void refillAfter(before.length - 1, times)
+                }}
                 className="rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 ring-1 ring-inset ring-slate-300 hover:bg-slate-100"
               >
                 Add a round trip

@@ -45,7 +45,7 @@ function FormMessage({ message }) {
   return <p role={failed ? 'alert' : 'status'} className={`mt-3 rounded-lg border px-3 py-2 text-sm ${failed ? 'border-rose-200 bg-rose-50 text-rose-700' : 'border-emerald-200 bg-emerald-50 text-emerald-700'}`}>{message}</p>;
 }
 
-function AddFleetModal({ open, onClose, form, setForm, fareOptions, saving, message, onSubmit, companyName = null }) {
+function AddFleetModal({ open, onClose, form, setForm, fareOptions, saving, message, onSubmit, companyName = null, nextBodyNo = '' }) {
   const set = (key) => (event) => setForm((prev) => ({ ...prev, [key]: event.target.value }));
   return (
     <Modal open={open} onClose={onClose} title="Add fleet" fullScreenOnMobile>
@@ -64,7 +64,12 @@ function AddFleetModal({ open, onClose, form, setForm, fareOptions, saving, mess
             <p className="mt-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-normal text-slate-900" data-testid="fleet-company-name">{companyName || 'Not provided'}</p>
             <span className="mt-1 block font-normal text-slate-500">Your company. Shown to passengers.</span>
           </div>
-          <Label text="Body number" required hint="Shown to passengers"><input value={form.body_no} onChange={set('body_no')} maxLength={30} required className={INPUT} /></Label>
+          {/* 2026-11-29 (user): the body number is given automatically from the company's initials (B-0001, MS-0001). */}
+          <div className="text-xs font-semibold text-slate-700">
+            Body number
+            <p className="mt-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-normal text-slate-900" data-testid="fleet-next-body-no">{nextBodyNo || 'Given when the bus is saved'}</p>
+            <span className="mt-1 block font-normal text-slate-500">Given automatically. Shown to passengers.</span>
+          </div>
           <Label text="Vehicle class" required className="sm:col-span-2">
             <select aria-label="Vehicle class" value={form.vehicle_class} onChange={set('vehicle_class')} required className={INPUT}>
               <option value="">Choose a vehicle class</option>
@@ -232,7 +237,7 @@ export default function FleetsPage({ fleets, routes, trips, onRefresh, companyNa
   const fareOptions = useFareOptions();
   const {
     manageMsg, clearManageMsg, manageSaving, fleetForm, setFleetForm,
-    fleetLocations, refreshFleetLocations, handleCreateFleet, openFleetMap, handleUpdateFleet,
+    fleetLocations, refreshFleetLocations, handleCreateFleet, openFleetMap, handleUpdateFleet, nextBodyNo, loadNextBodyNo,
   } = useFleetsTab({ onRefresh });
   const { savingTripId, error, decide } = useDispatchAdvice({ onSaved: onRefresh });
 
@@ -281,7 +286,7 @@ export default function FleetsPage({ fleets, routes, trips, onRefresh, companyNa
 
   const closeModal = () => setModal(null);
   const submitFleet = async (event) => { if (await handleCreateFleet(event)) { setModal(null); setNotice('Fleet created successfully.'); } };
-  const open = (which) => { setNotice(''); clearManageMsg(); setModal(which); };
+  const open = (which) => { setNotice(''); clearManageMsg(); setModal(which); if (which === 'add') void loadNextBodyNo(); };
 
 
   return (
@@ -383,7 +388,7 @@ export default function FleetsPage({ fleets, routes, trips, onRefresh, companyNa
         </OpCard>
       )}
 
-      <AddFleetModal companyName={companyName} open={modal === 'add'} onClose={closeModal} form={fleetForm} setForm={setFleetForm} fareOptions={fareOptions} saving={manageSaving} message={manageMsg} onSubmit={submitFleet} />
+      <AddFleetModal companyName={companyName} nextBodyNo={nextBodyNo} open={modal === 'add'} onClose={closeModal} form={fleetForm} setForm={setFleetForm} fareOptions={fareOptions} saving={manageSaving} message={manageMsg} onSubmit={submitFleet} />
       {editingFleet && (
         <EditFleetModal
           fleet={editingFleet}

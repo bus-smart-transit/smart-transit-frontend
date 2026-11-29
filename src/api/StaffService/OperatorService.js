@@ -31,6 +31,11 @@ class OperatorService extends StaffBaseService {
     return await this.request('/operator/fleets', 'POST', fleetData);
   }
 
+  // 2026-11-29 (user): the automatic body number the next bus gets (B-0001, MS-0001).
+  async getNextBodyNumber() {
+    return await this.request('/operator/fleets/next-body-number', 'GET');
+  }
+
   // ── Routes ──
   async getOperatorRoutes() {
     return await this.request('/operator/routes', 'GET');

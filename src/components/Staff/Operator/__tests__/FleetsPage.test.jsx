@@ -6,6 +6,7 @@ import { getBusinessToday } from '../../../../utils/dates';
 const mocks = vi.hoisted(() => ({
   getFleetLocations: vi.fn(),
   createFleet: vi.fn(),
+  getNextBodyNumber: vi.fn(),
   assignRouteToFleet: vi.fn(),
   saveDispatchDecision: vi.fn(),
   updateFleet: vi.fn(),
@@ -39,6 +40,7 @@ describe('FleetsPage', () => {
     vi.clearAllMocks();
     mocks.getFleetLocations.mockResolvedValue({ data: [fresh(1)] });
     mocks.createFleet.mockResolvedValue({});
+    mocks.getNextBodyNumber.mockResolvedValue({ data: { body_no: 'B-0004' } });
     mocks.assignRouteToFleet.mockResolvedValue({});
     mocks.saveDispatchDecision.mockResolvedValue({});
   });
@@ -207,11 +209,13 @@ describe('FleetsPage', () => {
     const dialog = await screen.findByRole('dialog');
     fireEvent.change(within(dialog).getByLabelText(/^Plate number/), { target: { value: 'NEW-999' } });
     fireEvent.change(within(dialog).getByLabelText(/^Seats/), { target: { value: '30' } });
-    fireEvent.change(within(dialog).getByLabelText(/^Body number/), { target: { value: 'B-9' } }); // 2026-11-23: required; no standing field
+    // 2026-11-29 (user): the body number is given automatically; the form shows the next one and sends none.
+    expect(await within(dialog).findByText('B-0004')).toBeInTheDocument();
     fireEvent.change(within(dialog).getByLabelText('Vehicle class'), { target: { value: 'aircon' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Create fleet' }));
-    await waitFor(() => expect(mocks.createFleet).toHaveBeenCalledWith(expect.objectContaining({ plate_number: 'NEW-999', seated_capacity: 30, body_no: 'B-9', vehicle_class: 'aircon', fleet_type: 'public' })));
+    await waitFor(() => expect(mocks.createFleet).toHaveBeenCalledWith(expect.objectContaining({ plate_number: 'NEW-999', seated_capacity: 30, vehicle_class: 'aircon', fleet_type: 'public' })));
     expect(mocks.createFleet.mock.calls[0][0]).not.toHaveProperty('standing_capacity');
+    expect(mocks.createFleet.mock.calls[0][0]).not.toHaveProperty('body_no');
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(screen.getByText('Fleet created successfully.')).toBeInTheDocument();
     expect(onRefresh).toHaveBeenCalled();
@@ -224,7 +228,6 @@ describe('FleetsPage', () => {
     const dialog = await screen.findByRole('dialog');
     fireEvent.change(within(dialog).getByLabelText(/^Plate number/), { target: { value: 'NEW-1' } });
     fireEvent.change(within(dialog).getByLabelText(/^Seats/), { target: { value: '30' } });
-    fireEvent.change(within(dialog).getByLabelText(/^Body number/), { target: { value: 'B-1' } }); // 2026-11-23: required; no standing field
     fireEvent.change(within(dialog).getByLabelText('Vehicle class'), { target: { value: 'aircon' } });
     expect(within(dialog).getByLabelText(/^Operating start/)).toHaveValue('06:00');
     fireEvent.change(within(dialog).getByLabelText(/^Operating end/), { target: { value: '21:30' } });
@@ -241,7 +244,6 @@ describe('FleetsPage', () => {
     const dialog = await screen.findByRole('dialog');
     fireEvent.change(within(dialog).getByLabelText(/^Plate number/), { target: { value: 'DUP-1' } });
     fireEvent.change(within(dialog).getByLabelText(/^Seats/), { target: { value: '30' } });
-    fireEvent.change(within(dialog).getByLabelText(/^Body number/), { target: { value: 'B-1' } }); // 2026-11-23: required; no standing field
     fireEvent.change(within(dialog).getByLabelText('Vehicle class'), { target: { value: 'aircon' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Create fleet' }));
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('plate already used');

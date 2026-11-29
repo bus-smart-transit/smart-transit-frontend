@@ -5,6 +5,7 @@ import TripResults from './TripResults'
 import NearbyStops from './NearbyStops'
 import Button from '../../ui/Button'
 import FilterTabs from '../../ui/FilterTabs'
+import CompanySearch from '../../ui/CompanySearch'
 import { useAvailableTrips, useBookingStops } from '../../../api/hooks/Passenger/useBookingSearch'
 import useNearbyLocation from '../../../api/hooks/Passenger/useNearbyLocation'
 import { useRegion } from '../../../api/hooks/useRegion'
@@ -31,6 +32,8 @@ export default function AvailableTripsPage() {
   const page = Math.max(1, parseInt(read(params, 'page'), 10) || 1)
   // Batch 54 (user): bus type filter (Non-aircon / Aircon, from the server) kept in the address like the rest.
   const busType = read(params, 'bus').toLowerCase()
+  // 2026-11-29 (user): one bus company (its id), chosen in the Bus company search.
+  const company = read(params, 'company')
   const region = useRegion()
   const radiusKm = region?.nearbyRadiusKm ?? 5
   const nearbyLocation = useNearbyLocation()
@@ -49,6 +52,7 @@ export default function AvailableTripsPage() {
     page,
     perPage: stops.tripsPerPage,
     busType,
+    company,
   })
   const nearby = nearbyStops(stops.originGroups, nearbyLocation.coords, radiusKm)
 
@@ -124,15 +128,18 @@ export default function AvailableTripsPage() {
           </div>
         )}
 
-        {stops.busTypes.length > 0 && (
-          <div role="group" aria-label="Bus type">
-            <FilterTabs
-              options={[{ value: '', label: 'All buses' }, ...stops.busTypes.map((type) => ({ value: type.key, label: type.label }))]}
-              value={busType}
-              onChange={(value) => update({ bus: value })}
-            />
-          </div>
-        )}
+        <div className="flex flex-wrap items-end gap-4">
+          <CompanySearch companies={stops.companies} value={company} onChange={(value) => update({ company: value })} />
+          {stops.busTypes.length > 0 && (
+            <div role="group" aria-label="Bus type">
+              <FilterTabs
+                options={[{ value: '', label: 'All buses' }, ...stops.busTypes.map((type) => ({ value: type.key, label: type.label }))]}
+                value={busType}
+                onChange={(value) => update({ bus: value })}
+              />
+            </div>
+          )}
+        </div>
 
         {!results.error && !noTrips && (
           <TripResults
