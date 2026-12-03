@@ -139,7 +139,6 @@ export default function LandingHero() {
       <TripsPreview
         today={stops.today}
         previewLimit={stops.previewLimit}
-        companies={stops.companies}
         live={{ date, fromCode, toCode, fromName, toName }}
         area={area}
         onClearArea={() => setArea(null)}
