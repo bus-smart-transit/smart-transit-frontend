@@ -1,6 +1,9 @@
+import { useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import useStopArrivals from '../../../api/hooks/Passenger/useStopArrivals';
-import { busParts, etaBand, etaText, expectedAndEta, groupByDestination, updatedText } from '../../../utils/stopArrivals';
+import {
+  DIRECTIONS, busParts, etaBand, etaText, expectedAndEta, firstDirection, groupByDestination, splitByDirection, swipedDirection, updatedText,
+} from '../../../utils/stopArrivals';
 
 function ArrivalRow({ arrival }) {
   const band = etaBand(arrival);
@@ -32,6 +35,59 @@ function DestinationGroups({ arrivals, testId }) {
           </ul>
         </div>
       ))}
+    </div>
+  );
+}
+
+/**
+ * 2026-12-03 (user): the arrivals on two sides, Outbound and Inbound, each with its count. Tap a side, or swipe the list
+ * left or right on a phone. The card opens on the side whose bus comes soonest; it remembers the side chosen until the
+ * card is closed. Within a side the buses stay grouped by destination.
+ */
+function DirectionSides({ arrivals }) {
+  const split = splitByDirection(arrivals);
+  const [chosen, setChosen] = useState(null);
+  const side = chosen ?? firstDirection(arrivals);
+  const touchX = useRef(null);
+  const shown = split[side];
+  const label = DIRECTIONS.find((d) => d.key === side)?.label ?? '';
+
+  return (
+    <div className="mt-2">
+      <div role="tablist" aria-label="Direction" className="grid grid-cols-2 gap-1 rounded-full bg-slate-100 p-1" data-testid="arrival-directions">
+        {DIRECTIONS.map((d) => (
+          <button
+            key={d.key}
+            type="button"
+            role="tab"
+            id={`arrivals-tab-${d.key}`}
+            aria-selected={side === d.key}
+            aria-controls="arrivals-side"
+            onClick={() => setChosen(d.key)}
+            className={`rounded-full px-3 py-1.5 text-xs font-semibold transition-colors ${side === d.key ? 'bg-white text-navy-950 shadow-sm' : 'text-slate-600 hover:text-navy-950'}`}
+          >
+            {d.label} ({split[d.key].length})
+          </button>
+        ))}
+      </div>
+      <div
+        id="arrivals-side"
+        role="tabpanel"
+        aria-labelledby={`arrivals-tab-${side}`}
+        data-testid="arrivals-side"
+        data-side={side}
+        onTouchStart={(event) => { touchX.current = event.touches[0]?.clientX ?? null; }}
+        onTouchEnd={(event) => {
+          if (touchX.current === null) return;
+          const next = swipedDirection(side, (event.changedTouches[0]?.clientX ?? touchX.current) - touchX.current);
+          touchX.current = null;
+          if (next) setChosen(next);
+        }}
+      >
+        {shown.length > 0
+          ? <DestinationGroups arrivals={shown} testId="arrivals-list" />
+          : <p className="mt-3 text-sm text-slate-600" data-testid="arrivals-side-none">No {label.toLowerCase()} buses are due here in the next few hours.</p>}
+      </div>
     </div>
   );
 }
@@ -83,7 +139,8 @@ export default function StopArrivalsCard({ stop, onClose, onViewTrips }) {
         <p className="mt-3 text-sm text-slate-600" data-testid="arrivals-none">No buses are due here in the next few hours.</p>
       )}
 
-      {arrivals.length > 0 && <DestinationGroups arrivals={arrivals} testId="arrivals-list" />}
+      {/* A new stop opens fresh on its own soonest side (key). */}
+      {arrivals.length > 0 && <DirectionSides key={stop.code} arrivals={arrivals} />}
 
       {data?.updated_at && <p className="mt-2 text-xs text-slate-500">{updatedText(data.updated_at)}</p>}
 
