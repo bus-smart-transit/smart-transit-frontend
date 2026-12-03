@@ -2,7 +2,7 @@
 // Pure functions so the rules can be tested without rendering the screen.
 // The server stays the authority: it computes the fare and refuses a full bus.
 // These only decide what the pickers offer and when to disable the button.
-import { isServedOnService } from './serviceType';
+import { servedStopsOnService } from './serviceType';
 import { normalizeContact } from './travellerContact';
 
 /** Stops a bus really stops at. Pass-through points are never boarding or drop-off choices. */
@@ -16,7 +16,7 @@ const stopId = (routeStop) => Number(routeStop?.stop_id ?? routeStop?.stop?.stop
  * express trip only the stops it serves (the server enforces the same rule).
  */
 export function orderedStopsForLeg(routeStops, legDirection, serviceType = 'regular') {
-  const list = Array.isArray(routeStops) ? routeStops.filter((s) => isServedOnService(s, serviceType)) : [];
+  const list = servedStopsOnService(routeStops, serviceType);
   const sorted = [...list].sort((a, b) => Number(a?.stop_order ?? 0) - Number(b?.stop_order ?? 0));
   return String(legDirection ?? 'outbound') === 'reverse' ? sorted.reverse() : sorted;
 }
@@ -99,6 +99,20 @@ export function placesLeft(fleet, trip, seatType) {
  * Standing is sold only on the bus and only once every seat is sold; it is offered while standing places remain. The
  * server enforces the same rule (TripCapacity::standingOpen), so this only decides whether the option is shown.
  */
+/** 2026-11-23 (advisor): most tickets in one cash sale (the same as one online purchase). */
+export const MAX_CASH_TICKETS = 20;
+
+/**
+ * How many tickets this cash sale makes: 1 to MAX_CASH_TICKETS. A checked-in passenger, a discount (one ID is checked)
+ * and a priority seat are one person, so those sales are always one ticket.
+ */
+export function onsiteQuantity(form, extras = {}) {
+  if (form?.boarding_mode === 'checkin' || extras.discount || extras.priority) return 1;
+  const n = Math.floor(Number(form?.quantity));
+  if (!Number.isFinite(n) || n < 1) return 1;
+  return Math.min(n, MAX_CASH_TICKETS);
+}
+
 export function isStandingOpen(summary) {
   if (!summary?.capacity || !summary?.remaining) return false;
   return Number(summary.remaining.seated) <= 0 && Number(summary.remaining.standing) > 0;
@@ -163,4 +177,36 @@ export function buildOnsiteItem({ tripId, form }) {
 export function checkInLabel(checkIn) {
   if (!checkIn) return '';
   return `${checkIn.checked_in_at || '--:--'} · after ${checkIn.stop_name || 'Not provided'}`;
+}
+
+/**
+ * 2026-11-24 (user): the check-ins waiting for their fare, grouped by the stop they boarded after, in the order the
+ * first one boarded. `next` is the one who has waited longest (the server lists check-ins oldest first), so
+ * "Issue ticket" on a group sells to that person.
+ */
+export function checkInsByStop(checkIns) {
+  const groups = new Map();
+  (Array.isArray(checkIns) ? checkIns : []).forEach((checkIn) => {
+    const key = String(checkIn?.stop_id ?? 'none');
+    if (!groups.has(key)) {
+      groups.set(key, { stop_id: checkIn?.stop_id ?? null, stop_name: checkIn?.stop_name || 'Not provided', count: 0, next: checkIn });
+    }
+    groups.get(key).count += 1;
+  });
+  return [...groups.values()];
+}
+
+/**
+ * 2026-11-25 (user): what the Chauffeur collects for one cash sale: the fare times the tickets, plus the baggage (one
+ * payment for the sale, at the size's price). `breakdown` is shown under the total when there is more than the fare.
+ */
+export function cashSaleTotal({ fare, quantity = 1, baggageFee = 0 }) {
+  const unit = Number(fare);
+  if (fare === null || fare === undefined || fare === '' || !Number.isFinite(unit)) return { total: null, breakdown: '' };
+  const count = Math.max(1, Number(quantity) || 1);
+  const bag = Number(baggageFee) > 0 ? Number(baggageFee) : 0;
+  const total = Number((unit * count + bag).toFixed(2));
+  const parts = [count > 1 ? `${count} tickets x ₱${unit.toFixed(2)}` : `Fare ₱${unit.toFixed(2)}`];
+  if (bag > 0) parts.push(`baggage ₱${bag.toFixed(2)}`);
+  return { total, breakdown: count > 1 || bag > 0 ? parts.join(' + ') : '' };
 }

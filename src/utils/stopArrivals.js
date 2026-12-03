@@ -55,3 +55,49 @@ export function updatedText(updatedAt, now = Date.now()) {
   const minutes = Math.floor(Math.max(0, now - at) / 60000);
   return minutes < 1 ? 'Last updated just now' : `Last updated ${minutes} min ago`;
 }
+
+/**
+ * 2026-11-20 (user: two buses from the same terminal, one hid the other): the arrivals grouped by where the buses go,
+ * soonest group first and soonest bus first in each ("To {destination}" for each).
+ */
+/** 2026-12-03 (user): the two sides of the stop card, in this order. */
+export const DIRECTIONS = [
+  { key: 'outbound', label: 'Outbound' },
+  { key: 'inbound', label: 'Inbound' },
+];
+
+/**
+ * 2026-12-03 (user): the arrivals split into outbound and inbound buses, keeping their order (soonest first). A bus the
+ * server sent no direction for counts as outbound (a one-way trip runs out).
+ */
+export function splitByDirection(arrivals) {
+  const split = { outbound: [], inbound: [] };
+  for (const arrival of Array.isArray(arrivals) ? arrivals : []) {
+    split[arrival?.direction === 'inbound' ? 'inbound' : 'outbound'].push(arrival);
+  }
+  return split;
+}
+
+/** The side the card opens on: the one with the soonest bus (outbound when there are none). */
+export function firstDirection(arrivals) {
+  const first = (Array.isArray(arrivals) ? arrivals : [])[0];
+  return first?.direction === 'inbound' ? 'inbound' : 'outbound';
+}
+
+/** The other side after a swipe: left shows the next side, right the previous one; null when there is none. */
+export function swipedDirection(current, dx, threshold = 50) {
+  if (Math.abs(dx) < threshold) return null;
+  const index = DIRECTIONS.findIndex((d) => d.key === current);
+  const next = DIRECTIONS[index + (dx < 0 ? 1 : -1)];
+  return next ? next.key : null;
+}
+
+export function groupByDestination(arrivals) {
+  const groups = new Map();
+  for (const arrival of Array.isArray(arrivals) ? arrivals : []) {
+    const destination = arrival?.destination || 'Not provided';
+    if (!groups.has(destination)) groups.set(destination, []);
+    groups.get(destination).push(arrival);
+  }
+  return [...groups.entries()].map(([destination, list]) => ({ destination, arrivals: list }));
+}

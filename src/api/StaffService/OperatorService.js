@@ -31,6 +31,11 @@ class OperatorService extends StaffBaseService {
     return await this.request('/operator/fleets', 'POST', fleetData);
   }
 
+  // 2026-11-29 (user): the automatic body number the next bus gets (B-0001, MS-0001).
+  async getNextBodyNumber() {
+    return await this.request('/operator/fleets/next-body-number', 'GET');
+  }
+
   // ── Routes ──
   async getOperatorRoutes() {
     return await this.request('/operator/routes', 'GET');
@@ -75,6 +80,16 @@ class OperatorService extends StaffBaseService {
     return await this.request(`/operator/routes/${routeId}`, 'DELETE');
   }
 
+  // 2026-11-20 (user): the Company Admin renames a route or changes its origin and destination.
+  async updateOperatorRoute(routeId, details) {
+    return await this.request(`/operator/routes/${routeId}`, 'PATCH', details);
+  }
+
+  // 2026-11-20 (user): the route's stops in a new order (every route stop id once).
+  async reorderOperatorRouteStops(routeId, routeStopIds) {
+    return await this.request(`/operator/routes/${routeId}/stops/order`, 'PUT', { route_stop_ids: routeStopIds });
+  }
+
   async addOperatorStopToRoute(routeId, stopData) {
     return await this.request(`/operator/routes/${routeId}/stops`, 'POST', stopData);
   }
@@ -91,6 +106,11 @@ class OperatorService extends StaffBaseService {
   // Batch 75: the fares a route's stops produce for one bus (read-only; the same quote passengers are charged).
   async getRouteFareTable(routeId, params) {
     return await this.request(`/operator/routes/${routeId}/fares`, 'GET', params);
+  }
+
+  // 2026-11-21 (user, Dynamic Route Scheduling): which buses can take a trip on this route at this date and time.
+  async getBusAvailability(params) {
+    return await this.request('/operator/fleets/availability', 'GET', params);
   }
 
   async getOperatorFleetRoutes() {
@@ -145,8 +165,8 @@ class OperatorService extends StaffBaseService {
     return await this.request('/operator/drivers', 'GET', params);
   }
 
-  async getOperatorConductors() {
-    return await this.request('/operator/conductors', 'GET');
+  async getOperatorConductors(params = {}) {
+    return await this.request('/operator/conductors', 'GET', params);
   }
 
   async createEmployeeAccount(accountData) {
@@ -364,6 +384,16 @@ class OperatorService extends StaffBaseService {
   async updateFareRule(fareRuleId, changes, stepUpToken = null) {
     const extraHeaders = stepUpToken ? { 'X-Step-Up-Token': stepUpToken } : {};
     return await this.request(`/operator/fare-rules/${fareRuleId}`, 'PATCH', changes, extraHeaders);
+  }
+
+  // 2026-11-25 (user): the company's baggage prices by size (paid in cash on board); saving needs the extra check.
+  async getBaggageFees() {
+    return await this.request('/operator/baggage-fees', 'GET');
+  }
+
+  async updateBaggageFees(prices, stepUpToken = null) {
+    const extraHeaders = stepUpToken ? { 'X-Step-Up-Token': stepUpToken } : {};
+    return await this.request('/operator/baggage-fees', 'PUT', prices, extraHeaders);
   }
 
   async copyFareRule(fareRuleId, values, stepUpToken = null) {

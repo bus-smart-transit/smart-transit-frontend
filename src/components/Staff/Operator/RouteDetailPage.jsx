@@ -8,6 +8,8 @@ import Modal from '../../ui/Modal';
 import RouteMap from '../../Map/RouteMap';
 import RedrawProgress from './RedrawProgress';
 import RouteFareTable from './RouteFareTable';
+import { operatingHoursText } from '../../../utils/busPicker';
+import EditRouteModal from './EditRouteModal';
 import OperatorService from '../../../api/StaffService/OperatorService';
 import { routeActivity, upcomingTripsFor, assignmentsOnRoute, sortedRouteStops, formatDuration } from '../../../utils/operatorRouteView';
 import { departureLabel } from '../../../utils/operatorDashboardView';
@@ -22,7 +24,7 @@ const ROUTE_TABS = [
   { key: 'overview', label: 'Overview' },
   { key: 'stops', label: 'Stops' },
   { key: 'schedule', label: 'Schedule' },
-  { key: 'fleets', label: 'Assigned fleets' },
+  { key: 'fleets', label: 'Buses' }, // 2026-11-21 (user): buses are chosen per trip, not assigned
   { key: 'fare', label: 'Fare' },
   { key: 'travel', label: 'Travel time' },
 ];
@@ -124,18 +126,6 @@ function StopsTab({ route, routesTab, onOpenAssign }) {
     { key: 'municipality', header: 'Municipality', render: (row) => row.stop?.municipality || '-' },
     { key: 'distance', header: 'From origin', className: 'whitespace-nowrap', render: (row) => (row.distance_from_origin_km === null || row.distance_from_origin_km === undefined ? '-' : `${Number(row.distance_from_origin_km)} km`) },
     { key: 'type', header: 'Type', render: (row) => (row.stop_type === 'pass_through' ? 'Pass-through' : 'Stop') },
-    { key: 'express', header: 'Express', render: (row) => (row.stop_type !== 'pass_through' && row.id ? (
-      <label className="inline-flex items-center gap-2 text-xs text-slate-700" title="Express trips stop here">
-        <input
-          type="checkbox"
-          checked={Boolean(row.served_by_express)}
-          disabled={routesTab.manageSaving || !canManage}
-          onChange={(event) => { void routesTab.handleToggleStopExpress(route.route_id, row.id, event.target.checked); }}
-          aria-label={`Express trips stop at ${row.stop?.stop_name || row.stop_id}`}
-        />
-        {row.served_by_express ? 'Yes' : 'No'}
-      </label>
-    ) : <span className="text-slate-400">-</span>) },
     { key: 'remove', header: '', render: (row) => (row.id && canManage ? (
       <button type="button" disabled={routesTab.manageSaving} aria-label={`Remove ${row.stop?.stop_name || `stop ${row.stop_id}`} from route`} onClick={() => { void routesTab.handleRemoveStopFromRoute(route.route_id, row.id); }} className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50">Remove</button>
     ) : null) },
@@ -151,24 +141,11 @@ function StopsTab({ route, routesTab, onOpenAssign }) {
   );
 }
 
-function ScheduleTab({ row, fleets, trips, onOpenSchedule }) {
-  const windows = assignmentsOnRoute(row.routeId, fleets);
+function ScheduleTab({ row, trips, onOpenSchedule }) {
   const upcoming = upcomingTripsFor(row.routeId, trips);
+  // 2026-11-21 (user, Dynamic Route Scheduling): no fixed bus windows per route; each bus has its own hours.
   return (
     <div className={OP_SPACE.stack}>
-      <OpCard title="Service windows" subtitle="The hours each fleet is assigned to run this route.">
-        <OpTable
-          caption="Service windows"
-          rows={windows}
-          rowKey={(item) => item.key}
-          empty="No fleet is assigned to this route."
-          columns={[
-            { key: 'plate', header: 'Fleet', render: (item) => item.fleet.plate_number },
-            { key: 'window', header: 'Runs', render: (item) => (item.start && item.end ? `${item.start} - ${item.end}` : '-') },
-            { key: 'status', header: 'Assignment', render: (item) => <OpChip tone={item.active ? 'success' : 'neutral'}>{item.active ? 'Active' : 'Inactive'}</OpChip> },
-          ]}
-        />
-      </OpCard>
       <OpCard
         title="Trips still to run"
         subtitle="Today and later, from the trips already scheduled."
@@ -195,20 +172,20 @@ function FleetsTab({ row, fleets, onOpenFleets }) {
   const assignments = assignmentsOnRoute(row.routeId, fleets);
   return (
     <OpCard
-      title="Assigned fleets"
-      subtitle="Buses that are set up to run this route."
+      title="Buses that have run this route"
+      subtitle="Any free bus can be chosen when you schedule a trip on this route."
       badge={<button type="button" onClick={onOpenFleets} className={SECONDARY}>Open Fleets</button>}
     >
       <OpTable
-        caption="Fleets assigned to this route"
+        caption="Buses that have run this route"
         rows={assignments}
         rowKey={(item) => item.key}
-        empty="No fleet is assigned yet. Assign this route to a fleet from the Fleets page."
+        empty="No bus has run this route yet. Schedule a trip on it and choose any free bus."
         columns={[
           { key: 'plate', header: 'Fleet', render: (item) => <strong className="text-slate-900">{item.fleet.plate_number}</strong> },
           { key: 'type', header: 'Type', render: (item) => item.fleet.fleet_type || 'public' },
-          { key: 'capacity', header: 'Capacity', render: (item) => item.fleet.capacity ?? '-' },
-          { key: 'window', header: 'Runs', render: (item) => (item.start && item.end ? `${item.start} - ${item.end}` : '-') },
+          { key: 'capacity', header: 'Seats', render: (item) => item.fleet.seated_capacity ?? '-' },
+          { key: 'window', header: 'Bus hours', render: (item) => operatingHoursText(item.fleet) },
           { key: 'status', header: 'Status', render: (item) => <OpChip tone={item.active ? 'success' : 'neutral'}>{item.active ? 'Active' : 'Inactive'}</OpChip> },
         ]}
       />
@@ -246,6 +223,9 @@ export default function RouteDetailPage({
 }) {
   const [tab, setTab] = useState('overview');
   const [assignOpen, setAssignOpen] = useState(false);
+  // 2026-11-20 (user): the Company Admin edits the route's name and its stop order.
+  const [editOpen, setEditOpen] = useState(false);
+  const canManage = useCanManageCompany();
   const [redrawConfirmOpen, setRedrawConfirmOpen] = useState(false);
   const [redrawSaving, setRedrawSaving] = useState(false);
   // Opened while a redraw (started here or by someone else) is still running: keep watching it.
@@ -305,6 +285,16 @@ export default function RouteDetailPage({
     }
   };
 
+  const saveRoute = async ({ details, order }) => {
+    await routesTab.handleSaveRoute(route.route_id, { details, order });
+    if (order) {
+      setGeometryStatus({ route_id: route.route_id, geometry_regeneration_pending: true });
+      setRedrawPending(true); // the server draws the route line again for the new order; watch it like a redraw
+    }
+    setEditOpen(false);
+    await onRefresh();
+  };
+
   const openAssign = () => {
     const nextOrder = String(Math.max(0, ...sortedRouteStops(route).map((item) => Number(item.stop_order) || 0)) + 1);
     routesTab.clearManageMsg();
@@ -317,7 +307,12 @@ export default function RouteDetailPage({
       <OpPageHeader
         title={route.route_name}
         subtitle={`${route.origin || '-'} to ${route.destination || '-'}`}
-        action={<button type="button" onClick={onBack} className={SECONDARY}><ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" /> All routes</button>}
+        action={(
+          <span className="flex flex-wrap gap-2">
+            {canManage && <button type="button" onClick={() => setEditOpen(true)} className={SECONDARY} data-testid="edit-route">Edit route</button>}
+            <button type="button" onClick={onBack} className={SECONDARY}><ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" /> All routes</button>
+          </span>
+        )}
       />
 
       {routesTab.manageMsg && !assignOpen && (
@@ -336,6 +331,8 @@ export default function RouteDetailPage({
         )}
         {tab === 'travel' && <TravelTimeTab route={route} />}
       </div>
+
+      {editOpen && <EditRouteModal open={editOpen} route={route} onClose={() => setEditOpen(false)} onSave={saveRoute} />}
 
       <AssignStopModal
         open={assignOpen}

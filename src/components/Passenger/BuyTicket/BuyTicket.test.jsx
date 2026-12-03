@@ -6,7 +6,7 @@ import BuyTicket from './BuyTicket';
 
 vi.mock('../../../api/hooks/Passenger/useBuyTicket', () => ({ default: vi.fn() }));
 vi.mock('../../Map/RouteMap', () => ({ default: () => null }));
-vi.mock('../Timeline/TripTimeline', () => ({ default: () => null }));
+vi.mock('../Timeline/TripTimeline', () => ({ default: ({ footer }) => footer ?? null }));
 vi.mock('../Ticket/SaveQrButton', () => ({ default: ({ onSaved }) => <button type="button" onClick={() => onSaved?.()}>Save QR (test)</button> }));
 
 const bookingState = () => ({
@@ -41,6 +41,23 @@ const bookingState = () => ({
 describe('single-journey booking', () => {
   beforeEach(() => vi.clearAllMocks());
 
+  // Booking page audit (2026-11-19): errors are announced, the points box has a label, the summary date is friendly.
+  it('announces errors to screen readers, labels the points box and shows the friendly date', () => {
+    const state = bookingState();
+    state.error = 'The payment could not be started.';
+    state.formErrors = { ticket_quantity: 'Choose 1 to 20 tickets.' };
+    state.form = { ...state.form, use_rewards: true, reward_points_to_use: '5' };
+    useBuyTicket.mockReturnValue(state);
+    render(<MemoryRouter><BuyTicket /></MemoryRouter>);
+
+    const alerts = screen.getAllByRole('alert').map((el) => el.textContent);
+    expect(alerts).toEqual(expect.arrayContaining([expect.stringContaining('The payment could not be started.'), 'Choose 1 to 20 tickets.']));
+    expect(screen.getByLabelText('Number of tickets')).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByLabelText('Number of tickets')).toHaveAccessibleDescription(/Up to 20 tickets per booking.*Choose 1 to 20 tickets/);
+    expect(screen.getByLabelText('Points to use')).toHaveValue(5);
+    expect(screen.getByText(/Oct 19, 2026 11:36 AM/)).toBeInTheDocument();
+  });
+
   it('has no trip-type or return selector and keeps quantity, fare and rewards', () => {
     const state = bookingState();
     useBuyTicket.mockReturnValue(state);
@@ -49,7 +66,7 @@ describe('single-journey booking', () => {
     expect(screen.queryByRole('group', { name: 'Trip Type' })).not.toBeInTheDocument();
     expect(screen.queryByRole('radio', { name: /roundtrip|one-way/i })).not.toBeInTheDocument();
     expect(screen.queryByText('Return')).not.toBeInTheDocument();
-    expect(screen.getByLabelText('Ticket Quantity')).toHaveValue(2);
+    expect(screen.getByLabelText('Number of tickets')).toHaveValue(2);
     expect(screen.getByText('PHP 236.00')).toBeInTheDocument();
     expect(screen.getByText('Use reward points')).toBeInTheDocument();
     const paymentButton = screen.getByRole('button', { name: 'Continue to Payment' });
@@ -66,7 +83,7 @@ describe('single-journey booking', () => {
 
     expect(screen.getByText('Proceed to checkout to save the seat.')).toBeInTheDocument();
     expect(screen.getByText('Up to 8 tickets per booking.')).toBeInTheDocument();
-    expect(screen.getByLabelText('Ticket Quantity')).toHaveAttribute('max', '8');
+    expect(screen.getByLabelText('Number of tickets')).toHaveAttribute('max', '8');
   });
 
   it('blocks payment until the single-journey fare is ready or rewards are valid', () => {
@@ -198,21 +215,22 @@ describe('checkout layout and ticket options (Batch 76)', () => {
     ...bookingState(),
     discountTypes: [{ key: 'student', label: 'Student', rate: 0.2 }],
     priorityTypes: [{ key: 'senior', label: 'Senior citizen' }, { key: 'pregnant', label: 'Pregnant' }],
-    baggagePercent: 50,
-    baggage: { count: 1, total: 118 },
+    baggageOnBoard: true,
+    baggage: { count: 1 },
     setDiscountClaim: vi.fn(),
     setTicketExtra: vi.fn(),
     timelineState: { timeline: { trip: { route_id: 3, leg_direction: 'outbound' } } },
     form: { ...bookingState().form, ticket_extras: { 0: { baggage: true } } },
   });
 
-  it('puts Book for someone before the route and drops Booking Option and Seat Type', () => {
+  // 2026-11-24 (user): Book for someone moved next to the ticket email, after the payment method.
+  it('puts Book for someone with the ticket email after the payment method and drops Booking Option and Seat Type', () => {
     useBuyTicket.mockReturnValue(options());
     render(<MemoryRouter><BuyTicket /></MemoryRouter>);
 
     const someone = screen.getByTestId('for-someone-else');
-    const route = screen.getByText('Route');
-    expect(someone.compareDocumentPosition(route) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const payment = screen.getByRole('radiogroup', { name: 'Payment method' });
+    expect(payment.compareDocumentPosition(someone) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.queryByText('Booking Option')).not.toBeInTheDocument();
     expect(screen.queryByText('Seat Type')).not.toBeInTheDocument();
   });
@@ -227,8 +245,16 @@ describe('checkout layout and ticket options (Batch 76)', () => {
     expect(state.setTicketExtra).toHaveBeenCalledWith(1, 'priority_type', 'pregnant');
     fireEvent.click(screen.getByTestId('baggage-1'));
     expect(state.setTicketExtra).toHaveBeenCalledWith(1, 'baggage', true);
-    expect(screen.getAllByText('(+PHP 118.00)')).toHaveLength(2);
-    expect(screen.getByText('Baggage (1)')).toBeInTheDocument();
+    // 2026-11-25 (user): baggage is declared only; the note says it is paid in cash on board, and the summary says so.
+    expect(screen.queryByText(/\+PHP/)).toBeNull();
+    expect(screen.getByTestId('baggage-note-0')).toHaveTextContent('Baggage is not part of this payment.');
+    expect(screen.queryByTestId('baggage-note-1')).toBeNull();
+    expect(screen.getByText('Baggage (1x)')).toBeInTheDocument();
+    expect(screen.getByText('Pay on board')).toBeInTheDocument();
+    // 2026-11-26 (user): a ticket with baggage asks how many pieces.
+    fireEvent.change(screen.getByTestId('baggage-count-0'), { target: { value: '3' } });
+    expect(state.setTicketExtra).toHaveBeenCalledWith(0, 'baggage_count', '3');
+    expect(screen.queryByTestId('baggage-count-1')).toBeNull();
   });
 
   it('opens the route map in a pop-up', () => {
@@ -238,5 +264,43 @@ describe('checkout layout and ticket options (Batch 76)', () => {
     expect(screen.queryByRole('dialog', { name: 'Route map' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId('view-route-map'));
     expect(screen.getByText('Route map')).toBeInTheDocument();
+  });
+});
+
+// 2026-11-24 (user): the redesigned page: a ticket stepper, the account email in the ticket slot, and "Book for someone"
+// turning that slot into the traveller's details (a guest keeps their own email under them).
+describe('Trip Details and Payment redesign', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('steps the number of tickets within 1 and the per-booking limit', () => {
+    const state = bookingState();
+    useBuyTicket.mockReturnValue({ ...state, form: { ...state.form, ticket_quantity: '1' }, maxSeatsPerPurchase: 2 });
+    render(<MemoryRouter><BuyTicket /></MemoryRouter>);
+
+    expect(screen.getByRole('button', { name: 'One ticket less' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'One ticket more' }));
+    expect(state.handleChange).toHaveBeenCalledWith('ticket_quantity', '2');
+  });
+
+  it('shows where a signed-in passenger gets the ticket, and hides it when booking for someone', () => {
+    const state = bookingState();
+    useBuyTicket.mockReturnValue(state);
+    const { rerender } = render(<MemoryRouter><BuyTicket accountEmail="juan@example.com" /></MemoryRouter>);
+    expect(screen.getByTestId('account-email')).toHaveTextContent('Your ticket is sent to juan@example.com.');
+
+    useBuyTicket.mockReturnValue({ ...state, form: { ...state.form, for_someone_else: true, traveller_name: '', traveller_contact: '' } });
+    rerender(<MemoryRouter><BuyTicket accountEmail="juan@example.com" /></MemoryRouter>);
+    expect(screen.queryByTestId('account-email')).toBeNull();
+    expect(screen.getByLabelText('Their name')).toBeInTheDocument();
+  });
+
+  it('keeps a guest\'s own email under the traveller\'s details', () => {
+    const state = bookingState();
+    useBuyTicket.mockReturnValue({ ...state, isGuestCheckout: true, form: { ...state.form, for_someone_else: true, traveller_name: '', traveller_contact: '', guest_email: '' } });
+    render(<MemoryRouter><BuyTicket /></MemoryRouter>);
+
+    expect(screen.getByLabelText('Their email or mobile number')).toBeInTheDocument();
+    expect(screen.getByText('Your email (we send the ticket here)')).toBeInTheDocument();
+    expect(screen.queryByText('Rewards applied')).toBeNull();
   });
 });

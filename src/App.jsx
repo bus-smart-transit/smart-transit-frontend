@@ -1,6 +1,7 @@
 import { Suspense, lazy } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider } from './api/hooks/contexts/AuthProvider';
+import Toaster from './components/ui/Toaster';
 import ErrorBoundary from './components/Layout/ErrorBoundary';
 import DownloadNotice from './components/ui/DownloadNotice';
 
@@ -19,6 +20,9 @@ const TrackBusPublicPage = lazy(() => import('./components/Passenger/Track/Track
 const FaqPage = lazy(() => import('./components/Passenger/Faq/FaqPage'));
 const ContactPage = lazy(() => import('./components/Passenger/Contact/ContactPage'));
 const LegalPage = lazy(() => import('./components/Passenger/Legal/LegalPage'));
+const ProvinceRoutesPage = lazy(() => import('./components/Passenger/Routes/ProvinceRoutesPage'));
+const RoutePage = lazy(() => import('./components/Passenger/Routes/RoutePage'));
+const AllRoutesPage = lazy(() => import('./components/Passenger/Routes/AllRoutesPage'));
 
 // 2026-11-06: sample Privacy Policy and Terms for the test period (same navbar and footer as About).
 function LegalWithAuth({ kind }) {
@@ -64,6 +68,32 @@ function TrackBusPublicWithAuth() {
   );
 }
 
+// 2026-11-21 (user): "View all routes" on the homepage: every route, by province.
+function AllRoutesWithAuth() {
+  return (
+    <AuthProvider role="passenger">
+      <AllRoutesPage />
+    </AuthProvider>
+  );
+}
+
+// 2026-11-20 (user): a province picture opens its routes; a route has its own page (stops, today's trips).
+function ProvinceRoutesWithAuth() {
+  return (
+    <AuthProvider role="passenger">
+      <ProvinceRoutesPage />
+    </AuthProvider>
+  );
+}
+
+function RouteWithAuth() {
+  return (
+    <AuthProvider role="passenger">
+      <RoutePage />
+    </AuthProvider>
+  );
+}
+
 function AboutWithAuth() {
   return (
     <AuthProvider role="passenger">
@@ -81,6 +111,8 @@ function RouteFallback() {
 export default function App() {
   return (
     <BrowserRouter>
+      {/* 2026-11-24 (user): one place for every toast (utils/toastStore). */}
+      <Toaster />
       <ErrorBoundary>
         <Suspense fallback={<RouteFallback />}>
           <Routes>
@@ -92,6 +124,9 @@ export default function App() {
             <Route path="/faq" element={<FaqWithAuth />} />
             <Route path="/contact" element={<ContactWithAuth />} />
             <Route path="/track-bus" element={<TrackBusPublicWithAuth />} />
+            <Route path="/provinces/:slug" element={<ProvinceRoutesWithAuth />} />
+            <Route path="/routes" element={<AllRoutesWithAuth />} />
+            <Route path="/routes/:routeId" element={<RouteWithAuth />} />
             {/* Public: the link itself is the credential, so no account or auth provider is involved. */}
             <Route path="/track" element={<TrackLookupPage />} />
             <Route path="/track/:token" element={<TrackBusPage />} />

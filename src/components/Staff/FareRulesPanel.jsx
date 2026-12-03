@@ -6,6 +6,10 @@ import { getBusinessToday } from '../../utils/dates'
 import { FareRuleCopyModal, FareRuleEditModal } from './FareRuleActions'
 import Modal from '../ui/Modal'
 import Pagination from '../ui/Pagination'
+import { serviceTypeLabel } from '../../utils/serviceType'
+import { isRecentlyAdded, newFirst } from '../../utils/recentlyAdded'
+import { OpNewBadge, OP_NEW_ROW } from './Operator/OperatorUI'
+import BaggagePricesCard from './BaggagePricesCard'
 
 // Batch 53 item 8 (user's design): rules as cards, five a page; the Add form opens in a pop-up; no filters.
 const RULES_PER_PAGE = 5
@@ -39,7 +43,8 @@ const money = (value) => (value === null || value === undefined || value === '' 
 /**
  * The fare screen for Admin and Operator: the rules in force with filters (class, service type, seat type, scope,
  * route, status) and a form that writes one rule. A general rule (a class and service type, for every bus of that
- * class) is an Admin's; an Operator writes overrides for their own fleets and sees the general rules read only.
+ * class in the company) is written by the Company Admin (2026-11-20; `canCreateGeneral`), as are a bus's own rules;
+ * other Operators see them read only.
  * No fare value lives here: the list and every option come from the server, which re-validates what is saved.
  * `service` supplies getFareRules(filters) and createFareRule(payload, stepUpToken).
  */
@@ -64,7 +69,8 @@ export default function FareRulesPanel({ service, fleets = [], routes = [], canC
     try {
       const params = Object.fromEntries(Object.entries(filters).filter(([, value]) => value !== ''))
       const response = await service.getFareRules(params)
-      setRules(Array.isArray(response?.data) ? response.data : [])
+      // 2026-11-25 (user): a fare rule added in the last 24 hours is shown first and highlighted.
+      setRules(newFirst(Array.isArray(response?.data) ? response.data : []))
       setLoadError('')
     } catch (err) {
       setRules([])
@@ -176,6 +182,17 @@ export default function FareRulesPanel({ service, fleets = [], routes = [], canC
     return 'Fare rule updated.'
   })
 
+  // 2026-11-25 (user): the company's baggage prices by size, saved with the same extra check as fares.
+  const loadBaggage = useCallback(async () => (await service.getBaggageFees())?.data ?? [], [service])
+  const saveBaggage = async (prices) => {
+    let fees = null
+    const result = await withStepUp(async (token) => {
+      fees = (await service.updateBaggageFees(prices, token))?.data ?? null
+      return 'Baggage prices saved.'
+    })
+    return { ...result, fees }
+  }
+
   const ruleScope = (rule) => (rule.fleet_id ? `Fleet ${rule.fleet?.plate_number ?? `#${rule.fleet_id}`}` : 'General')
 
   return (
@@ -184,8 +201,8 @@ export default function FareRulesPanel({ service, fleets = [], routes = [], canC
         <div className="min-w-0">
         <h3 className={`text-sm font-semibold uppercase tracking-[0.14em] ${t.title}`}>Fare Rules</h3>
         <p className={`mt-1 text-xs ${t.muted}`}>
-          A fare is found for the trip&apos;s bus: the fleet&apos;s own rule first, then the general rule for its class and service type. With no rule the fare is unavailable and nothing is sold.
-          {!canCreateGeneral && ' General rules are set by the Admin; you can add rules for your own fleets.'}
+          A fare is found for the trip&apos;s bus: the bus&apos;s own rule first, then your company&apos;s general rule for its class and service type. One general rule prices seated and standing unless you add a standing rule. With no rule the fare is unavailable and nothing is sold.
+          {!canCreateGeneral && !readOnly && ' General rules are set by your company admin; you can add rules for your own buses.'}
         </p>
         </div>
         {!readOnly && (
@@ -203,11 +220,12 @@ export default function FareRulesPanel({ service, fleets = [], routes = [], canC
           {rules.slice((page - 1) * RULES_PER_PAGE, page * RULES_PER_PAGE).map((rule) => {
             const cls = rule.vehicle_class_label || classLabel.get(rule.vehicle_class) || classLabel.get(rule.fleet?.vehicle_class) || 'Any class'
             const active = rule.status !== 'inactive'
+            const fresh = isRecentlyAdded(rule.created_at)
             return (
-              <li key={rule.fare_rule_id} className="py-4" data-testid="fare-rule-row">
+              <li key={rule.fare_rule_id} className={`py-4 ${fresh ? `${OP_NEW_ROW} -mx-3 rounded-xl px-3` : ''}`} data-testid="fare-rule-row" data-new={fresh ? 'true' : undefined}>
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <p className={`text-base font-bold ${t.title}`}>{rule.fleet_id ? (rule.fleet?.plate_number ?? `Fleet #${rule.fleet_id}`) : `General · ${cls}`} · {cap(rule.service_type)}</p>
+                    <p className={`flex flex-wrap items-center gap-2 text-base font-bold ${t.title}`}><span>{rule.fleet_id ? (rule.fleet?.plate_number ?? `Fleet #${rule.fleet_id}`) : `General · ${cls}`} · {serviceTypeLabel(rule.service_type)}</span>{fresh && <OpNewBadge />}</p>
                     <p className={`text-xs ${t.muted}`}>{cap(rule.seat_type)} · {rule.route_id ? (routeName.get(Number(rule.route_id)) ?? `Route #${rule.route_id}`) : 'All routes'} · {cls}</p>
                   </div>
                   <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-semibold ${active ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'}`}>{active ? 'Active' : 'Stopped'}</span>
@@ -238,6 +256,10 @@ export default function FareRulesPanel({ service, fleets = [], routes = [], canC
       )}
       {rules.length > RULES_PER_PAGE && (
         <Pagination page={page} perPage={RULES_PER_PAGE} total={rules.length} lastPage={Math.ceil(rules.length / RULES_PER_PAGE)} onPageChange={setPage} label="Fare rule pages" />
+      )}
+
+      {typeof service.getBaggageFees === 'function' && (
+        <BaggagePricesCard load={loadBaggage} save={saveBaggage} readOnly={readOnly} tone={t} />
       )}
 
       {readOnly ? (
@@ -276,7 +298,7 @@ export default function FareRulesPanel({ service, fleets = [], routes = [], canC
             </select>
           )}
           <select aria-label="Service type" value={form.service_type} onChange={set('service_type')} className={t.field}>
-            {options.service_types.map((type) => <option key={type} value={type}>{cap(type)}</option>)}
+            {options.service_types.map((type) => <option key={type} value={type}>{serviceTypeLabel(type)}</option>)}
           </select>
           <select aria-label="Seat type" value={form.seat_type} onChange={set('seat_type')} className={t.field}>
             {options.seat_types.map((type) => <option key={type} value={type}>{cap(type)}</option>)}
@@ -288,7 +310,8 @@ export default function FareRulesPanel({ service, fleets = [], routes = [], canC
             </select>
           )}
           <input aria-label="Base fare" type="number" min="0" step="0.01" value={form.base_fare} onChange={set('base_fare')} required placeholder="Base fare" className={t.field} />
-          <input aria-label="Base distance in km" type="number" min="0" step="0.1" value={form.base_distance_km} onChange={set('base_distance_km')} placeholder="Base distance (km), optional" className={t.field} />
+          {/* 2026-11-20: a general fare must say how many km the base fare covers (0 if the fare counts at once). */}
+          <input aria-label="Base distance in km" type="number" min="0" step="0.1" value={form.base_distance_km} onChange={set('base_distance_km')} required={form.scope === 'general'} placeholder={form.scope === 'general' ? 'Base distance (km) the base fare covers' : 'Base distance (km), optional'} className={t.field} />
           <input aria-label="Fare per km" type="number" min="0" step="0.01" value={form.fare_per_km} onChange={set('fare_per_km')} required placeholder="Fare / km" className={t.field} />
           <select aria-label="Rounding" value={form.rounding_mode} onChange={set('rounding_mode')} className={t.field}>
             <option value="">Rounding: server default</option>

@@ -1,5 +1,6 @@
+import RefreshButton from '../../ui/RefreshButton';
 import { useMemo, useState } from 'react';
-import { Plus, RefreshCw, Search, Route as RouteIcon, Bus, Ban, MapPin } from 'lucide-react';
+import { Plus, Search, Route as RouteIcon, Bus, Ban, MapPin } from 'lucide-react';
 import { OpPageHeader, OpCard, OpChip, OpStat, OpTable, OpPager } from './OperatorUI';
 import { OP_SPACE } from './operatorUiTokens';
 import Modal from '../../ui/Modal';
@@ -9,9 +10,11 @@ import PlaceSearch from './PlaceSearch';
 import StopPinPicker from './StopPinPicker';
 import { isPinned, roundCoord } from '../../../utils/stopPin';
 import { useCanManageCompany } from './companyAdmin';
+import { routeColor } from '../../../utils/routeColors';
+import { isRecentlyAdded, newFirst } from '../../../utils/recentlyAdded';
 import { useRoutesTab } from '../../../api/hooks/Staff/useOperatorDashboard';
 import {
-  buildRouteRows, filterRouteRows, municipalityOptions, formatDuration, filterStops, pageOf,
+  buildRouteRows, filterRouteRows, municipalityOptions, formatDuration, filterStops, pageOf, routeNameFrom,
 } from '../../../utils/operatorRouteView';
 
 const STOPS_PAGE_SIZE = 10;
@@ -36,9 +39,12 @@ function AddRouteModal({ open, onClose, form, setForm, saving, message, onSubmit
     <Modal open={open} onClose={onClose} title="Add route" fullScreenOnMobile>
       <form onSubmit={onSubmit}>
         <div className="grid gap-4">
-          <label className="block text-xs font-medium text-slate-600">Route name<input value={form.route_name} onChange={set('route_name')} required className={`${INPUT} mt-1`} /></label>
           <label className="block text-xs font-medium text-slate-600">Origin<input value={form.origin} onChange={set('origin')} required className={`${INPUT} mt-1`} /></label>
           <label className="block text-xs font-medium text-slate-600">Destination<input value={form.destination} onChange={set('destination')} required className={`${INPUT} mt-1`} /></label>
+          {/* 2026-11-20 (user): no Route name box; the name is made from the origin and destination. */}
+          <p className="text-sm text-slate-600" data-testid="route-name-preview">
+            Route name: <span className="font-semibold text-slate-900">{routeNameFrom(form.origin, form.destination) || 'made from the origin and destination'}</span>
+          </p>
         </div>
         <Message text={message} />
         <div className="mt-6 flex justify-end gap-2">
@@ -108,10 +114,12 @@ export default function RoutesPage({ routes, stops, trips, fleets, onRefresh, on
   const [modal, setModal] = useState(null); // 'route' | 'stop' | null
   const [selectedRouteId, setSelectedRouteId] = useState(null);
 
-  const rows = useMemo(() => buildRouteRows({ routes, fleets }), [routes, fleets]);
+  // 2026-11-21 (user, Dynamic Route Scheduling): a route's active buses come from the trips scheduled on it.
+  // 2026-11-25 (user): a route or stop added in the last 24 hours is shown first and highlighted.
+  const rows = useMemo(() => newFirst(buildRouteRows({ routes, trips }), (row) => row.route.created_at), [routes, trips]);
   const shown = filterRouteRows(rows, { query, municipality });
   const municipalities = municipalityOptions(rows);
-  const matchingStops = useMemo(() => filterStops(stops, stopQuery), [stops, stopQuery]);
+  const matchingStops = useMemo(() => newFirst(filterStops(stops, stopQuery)), [stops, stopQuery]);
   const stopPaging = pageOf(matchingStops, stopPage, STOPS_PAGE_SIZE);
   const selected = rows.find((row) => row.routeId === selectedRouteId) || null;
 
@@ -156,6 +164,8 @@ export default function RoutesPage({ routes, stops, trips, fleets, onRefresh, on
   const columns = [
     { key: 'route', header: 'Route', render: (row) => (
       <span className="whitespace-nowrap">
+        {/* 2026-11-21 (user): the route's own colour, as on the maps */}
+        <span className="mr-2 inline-block h-2.5 w-2.5 rounded-full align-middle" style={{ backgroundColor: routeColor(row.route.route_id, row.route.color) }} aria-hidden="true" />
         <strong className="text-slate-900">{row.route.route_name}</strong>
         <span className="block text-xs text-slate-500">{row.route.origin || '-'} to {row.route.destination || '-'}</span>
       </span>
@@ -164,7 +174,7 @@ export default function RoutesPage({ routes, stops, trips, fleets, onRefresh, on
     { key: 'stops', header: 'Stops', render: (row) => row.stopCount },
     { key: 'distance', header: 'Distance', className: 'whitespace-nowrap', render: (row) => (row.distanceKm === null ? '-' : `${row.distanceKm} km`) },
     { key: 'duration', header: 'Travel time', className: 'whitespace-nowrap', render: (row) => formatDuration(row.durationMin) ?? '-' },
-    { key: 'fleets', header: 'Active fleets', render: (row) => (row.activeFleets.length ? <span className="text-xs">{row.activeFleets.length}<span className="block text-slate-500">{row.activeFleets.map((item) => item.plate).join(', ')}</span></span> : <span className="text-slate-400">0</span>) },
+    { key: 'fleets', header: 'Scheduled buses', render: (row) => (row.activeFleets.length ? <span className="text-xs">{row.activeFleets.length}<span className="block text-slate-500">{row.activeFleets.map((item) => item.plate).join(', ')}</span></span> : <span className="text-slate-400">0</span>) },
     { key: 'status', header: 'Status', render: (row) => <span className="inline-flex flex-wrap gap-1"><OpChip tone={row.status.tone}>{row.status.label}</OpChip>{row.geometryIssue && <OpChip tone="warning">Line needs to be redrawn</OpChip>}</span> },
     { key: 'open', header: '', render: (row) => (
       <span className="inline-flex gap-2">
@@ -211,14 +221,14 @@ export default function RoutesPage({ routes, stops, trips, fleets, onRefresh, on
       {showRoutes && (<>
       <section aria-label="Route summary" className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
         <OpStat icon={RouteIcon} accent="blue" label="Routes" value={rows.length} />
-        <OpStat icon={Bus} accent="green" label="With an active fleet" value={withFleet} tone="success" />
-        <OpStat icon={Ban} accent="orange" label="No active fleet" value={rows.length - withFleet} tone={rows.length - withFleet ? 'warning' : 'neutral'} />
+        <OpStat icon={Bus} accent="green" label="With trips scheduled" value={withFleet} tone="success" />
+        <OpStat icon={Ban} accent="orange" label="No trips scheduled" value={rows.length - withFleet} tone={rows.length - withFleet ? 'warning' : 'neutral'} />
         <OpStat icon={MapPin} accent="violet" label="Stops" value={stops.length} hint="in your directory" />
       </section>
 
       <OpCard
         title="Route list"
-        badge={<button type="button" onClick={onRefresh} className={SECONDARY}><RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> Refresh</button>}
+        badge={<RefreshButton size="sm" onRefresh={onRefresh} />}
       >
         <div className="mb-4 grid gap-3 sm:grid-cols-[minmax(0,1fr)_14rem]">
           <label className="relative block">
@@ -231,7 +241,7 @@ export default function RoutesPage({ routes, stops, trips, fleets, onRefresh, on
             {municipalities.map((name) => <option key={name} value={name}>{name}</option>)}
           </select>
         </div>
-        <OpTable caption="Routes" columns={columns} rows={shown} rowKey={(row) => row.routeId} empty={rows.length === 0 ? 'No routes yet. Use Add route to create your first one.' : 'No route matches this search.'} />
+        <OpTable caption="Routes" columns={columns} rows={shown} rowKey={(row) => row.routeId} isNew={(row) => isRecentlyAdded(row.route.created_at)} empty={rows.length === 0 ? 'No routes yet. Use Add route to create your first one.' : 'No route matches this search.'} />
       </OpCard>
 
       </>)}
@@ -265,7 +275,7 @@ export default function RoutesPage({ routes, stops, trips, fleets, onRefresh, on
             />
           </label>
         </div>
-        <OpTable caption="Stops" columns={stopColumns} rows={stopPaging.rows} rowKey={(stop) => stop.stop_id} empty={stops.length === 0 ? 'No stops yet.' : 'No stop matches this search.'} />
+        <OpTable caption="Stops" columns={stopColumns} rows={stopPaging.rows} rowKey={(stop) => stop.stop_id} isNew={(stop) => isRecentlyAdded(stop.created_at)} empty={stops.length === 0 ? 'No stops yet.' : 'No stop matches this search.'} />
         <OpPager paging={stopPaging} onPage={setStopPage} label="Stops pages" noun="stops" />
       </OpCard>
       )}

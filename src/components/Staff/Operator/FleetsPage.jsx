@@ -1,7 +1,8 @@
-import { passengerCountLine } from '../../../utils/passengerCount';
+import RefreshButton from '../../ui/RefreshButton';
 import { useEffect, useMemo, useState } from 'react';
-import { RefreshCw, Bus, ChevronRight, MapPinned, Pencil, Plus, Clock, Pause } from 'lucide-react';
-import { OpPageHeader, OpCard, OpChip, OpStat, OpEmpty } from './OperatorUI';
+import { Bus, ChevronRight, MapPinned, Pencil, Plus, Clock, Pause } from 'lucide-react';
+import { OpPageHeader, OpCard, OpChip, OpStat, OpEmpty, OpNewBadge, OP_NEW_ROW } from './OperatorUI';
+import { isRecentlyAdded, newFirst } from '../../../utils/recentlyAdded';
 import { OP_SPACE } from './operatorUiTokens';
 import Modal from '../../ui/Modal';
 import FilterTabs from '../../ui/FilterTabs';
@@ -10,13 +11,14 @@ import FareRulesPanel from '../FareRulesPanel';
 import { useCanManageCompany } from './companyAdmin';
 import FleetTrackingMap from './FleetTrackingMap';
 import RerouteAdviceItem from './RerouteAdviceItem';
+import { operatingHoursText } from '../../../utils/busPicker';
 import OperatorService from '../../../api/StaffService/OperatorService';
 import useFareOptions from '../../../api/hooks/Staff/useFareOptions';
 import { useFleetsTab } from '../../../api/hooks/Staff/useOperatorDashboard';
 import { useDispatchAdvice, useNow } from '../../../api/hooks/Staff/useOperatorDashboardExtras';
 import { buildFleetRows, filterFleetRows, FLEET_FILTERS } from '../../../utils/operatorFleetView';
 import {
-  buildDashboardView, decisionPayload, routeNameOf, departureLabel, ticketsSold, capacityOf, loadPct, LIVE_STATUSES, fleetIdOf,
+  buildDashboardView, decisionPayload, routeNameOf, departureLabel, ticketsSold, capacityOf, LIVE_STATUSES, fleetIdOf,
 } from '../../../utils/operatorDashboardView';
 
 const INPUT = 'w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:ring-2 focus:ring-teal-500';
@@ -26,10 +28,11 @@ const SECONDARY = 'inline-flex items-center gap-2 rounded-lg border border-slate
 const GPS_TONE = { live: 'success', stale: 'warning', weak: 'warning', off_route: 'warning', none: 'neutral' };
 const personName = (person) => person?.user?.name || person?.name || person?.user?.username || person?.username || null;
 
-function Label({ text, hint, children, className = '' }) {
+function Label({ text, hint, children, className = '', required = false }) {
   return (
     <label className={`block text-xs font-medium text-slate-600 ${className}`}>
       {text}
+      {required && <span className="ml-0.5 text-rose-600" aria-hidden="true">*</span>}
       <span className="mt-1 block">{children}</span>
       {hint && <span className="mt-1 block font-normal text-slate-500">{hint}</span>}
     </label>
@@ -42,13 +45,13 @@ function FormMessage({ message }) {
   return <p role={failed ? 'alert' : 'status'} className={`mt-3 rounded-lg border px-3 py-2 text-sm ${failed ? 'border-rose-200 bg-rose-50 text-rose-700' : 'border-emerald-200 bg-emerald-50 text-emerald-700'}`}>{message}</p>;
 }
 
-function AddFleetModal({ open, onClose, form, setForm, routes, fareOptions, saving, message, onSubmit, companyName = null }) {
+function AddFleetModal({ open, onClose, form, setForm, fareOptions, saving, message, onSubmit, companyName = null, nextBodyNo = '' }) {
   const set = (key) => (event) => setForm((prev) => ({ ...prev, [key]: event.target.value }));
   return (
     <Modal open={open} onClose={onClose} title="Add fleet" fullScreenOnMobile>
       <form onSubmit={onSubmit}>
         <div className="grid gap-4 sm:grid-cols-2">
-          <Label text="Plate number"><input value={form.plate_number} onChange={set('plate_number')} required className={INPUT} /></Label>
+          <Label text="Plate number" required><input value={form.plate_number} onChange={set('plate_number')} required className={INPUT} /></Label>
           <Label text="Fleet type">
             <select value={form.fleet_type} onChange={set('fleet_type')} className={INPUT}>
               <option value="public">Public</option>
@@ -61,27 +64,23 @@ function AddFleetModal({ open, onClose, form, setForm, routes, fareOptions, savi
             <p className="mt-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-normal text-slate-900" data-testid="fleet-company-name">{companyName || 'Not provided'}</p>
             <span className="mt-1 block font-normal text-slate-500">Your company. Shown to passengers.</span>
           </div>
-          <Label text="Body number" hint="Shown to passengers"><input value={form.body_no} onChange={set('body_no')} maxLength={30} className={INPUT} /></Label>
-          <Label text="Vehicle class" className="sm:col-span-2">
-            <select aria-label="Vehicle class" value={form.vehicle_class} onChange={set('vehicle_class')} className={INPUT}>
-              <option value="">Vehicle class: not specified</option>
+          {/* 2026-11-29 (user): the body number is given automatically from the company's initials (B-0001, MS-0001). */}
+          <div className="text-xs font-semibold text-slate-700">
+            Body number
+            <p className="mt-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-normal text-slate-900" data-testid="fleet-next-body-no">{nextBodyNo || 'Given when the bus is saved'}</p>
+            <span className="mt-1 block font-normal text-slate-500">Given automatically. Shown to passengers.</span>
+          </div>
+          <Label text="Vehicle class" required className="sm:col-span-2">
+            <select aria-label="Vehicle class" value={form.vehicle_class} onChange={set('vehicle_class')} required className={INPUT}>
+              <option value="">Choose a vehicle class</option>
               {fareOptions.vehicle_classes.map((entry) => <option key={entry.key} value={entry.key}>{entry.label}</option>)}
             </select>
           </Label>
-          <Label text="Seated capacity"><input type="number" min="0" value={form.seated_capacity} onChange={set('seated_capacity')} required className={INPUT} /></Label>
-          <Label text="Standing capacity"><input type="number" min="0" value={form.standing_capacity} onChange={set('standing_capacity')} required className={INPUT} /></Label>
-          <Label text="Route (optional)" className="sm:col-span-2">
-            <select value={form.route_id} onChange={set('route_id')} className={INPUT}>
-              <option value="">No route yet</option>
-              {routes.map((route) => <option key={route.route_id} value={route.route_id}>{route.route_name}</option>)}
-            </select>
-          </Label>
-          {form.route_id && (
-            <>
-              <Label text="Operating start"><input type="time" value={form.start_time} onChange={set('start_time')} required className={INPUT} /></Label>
-              <Label text="Operating end"><input type="time" value={form.end_time} onChange={set('end_time')} required className={INPUT} /></Label>
-            </>
-          )}
+          <Label text="Seats" required hint="At least 20. Standing passengers are not allowed."><input type="number" min="20" max="100" value={form.seated_capacity} onChange={set('seated_capacity')} required className={INPUT} /></Label>
+          {/* 2026-11-21 (user, Dynamic Route Scheduling): the bus has its hours; its route is chosen for each trip. */}
+          <Label text="Operating start" required hint="Trips can leave from this time"><input type="time" value={form.operating_start_time} onChange={set('operating_start_time')} required className={INPUT} /></Label>
+          <Label text="Operating end" required hint="Until this time (it may be after midnight)"><input type="time" value={form.operating_end_time} onChange={set('operating_end_time')} required className={INPUT} /></Label>
+          <p className="text-xs text-slate-500 sm:col-span-2">You choose the route each time you schedule a trip for this bus.</p>
         </div>
         <FormMessage message={message} />
         <div className="mt-6 flex justify-end gap-2">
@@ -104,7 +103,8 @@ function EditFleetModal({ fleet, fareOptions, companyName, onClose, onSave }) {
     fleet_type: fleet.fleet_type || 'public',
     vehicle_class: fleet.vehicle_class ?? '',
     seated_capacity: fleet.seated_capacity ?? 0,
-    standing_capacity: fleet.standing_capacity ?? 0,
+    operating_start_time: String(fleet.operating_start_time ?? '').slice(0, 5),
+    operating_end_time: String(fleet.operating_end_time ?? '').slice(0, 5),
   }));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -120,7 +120,9 @@ function EditFleetModal({ fleet, fareOptions, companyName, onClose, onSave }) {
       fleet_type: form.fleet_type,
       vehicle_class: form.vehicle_class || null,
       seated_capacity: Number(form.seated_capacity),
-      standing_capacity: Number(form.standing_capacity),
+      // 2026-11-23 (advisor): operating hours are required; standing passengers are not allowed.
+      operating_start_time: form.operating_start_time,
+      operating_end_time: form.operating_end_time,
     });
     setSaving(false);
     if (result.ok) onClose();
@@ -131,8 +133,8 @@ function EditFleetModal({ fleet, fareOptions, companyName, onClose, onSave }) {
     <Modal open onClose={onClose} title={`Edit fleet ${fleet.plate_number}`} fullScreenOnMobile>
       <form onSubmit={submit} aria-label="Edit fleet">
         <div className="grid gap-4 sm:grid-cols-2">
-          <Label text="Plate number"><input value={form.plate_number} onChange={set('plate_number')} required className={INPUT} /></Label>
-          <Label text="Body number" hint="Shown to passengers"><input value={form.body_no} onChange={set('body_no')} maxLength={30} className={INPUT} /></Label>
+          <Label text="Plate number" required><input value={form.plate_number} onChange={set('plate_number')} required className={INPUT} /></Label>
+          <Label text="Body number" required hint="Shown to passengers"><input value={form.body_no} onChange={set('body_no')} maxLength={30} required className={INPUT} /></Label>
           <div className="text-xs font-semibold text-slate-700">
             Bus company name
             <p className="mt-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-normal text-slate-900">{fleet.bus_company_name || companyName || 'Not provided'}</p>
@@ -143,14 +145,15 @@ function EditFleetModal({ fleet, fareOptions, companyName, onClose, onSave }) {
               <option value="private">Private</option>
             </select>
           </Label>
-          <Label text="Vehicle class">
-            <select aria-label="Vehicle class" value={form.vehicle_class} onChange={set('vehicle_class')} className={INPUT}>
-              <option value="">Not specified</option>
+          <Label text="Vehicle class" required>
+            <select aria-label="Vehicle class" value={form.vehicle_class} onChange={set('vehicle_class')} required className={INPUT}>
+              <option value="">Choose a vehicle class</option>
               {fareOptions.vehicle_classes.map((entry) => <option key={entry.key} value={entry.key}>{entry.label}</option>)}
             </select>
           </Label>
-          <Label text="Seated capacity"><input type="number" min="0" value={form.seated_capacity} onChange={set('seated_capacity')} required className={INPUT} /></Label>
-          <Label text="Standing capacity"><input type="number" min="0" value={form.standing_capacity} onChange={set('standing_capacity')} required className={INPUT} /></Label>
+          <Label text="Seats" required hint="At least 20. Standing passengers are not allowed."><input type="number" min="20" max="100" value={form.seated_capacity} onChange={set('seated_capacity')} required className={INPUT} /></Label>
+          <Label text="Operating start" required hint="Trips can leave from this time"><input type="time" value={form.operating_start_time} onChange={set('operating_start_time')} required className={INPUT} /></Label>
+          <Label text="Operating end" required hint="Until this time (it may be after midnight)"><input type="time" value={form.operating_end_time} onChange={set('operating_end_time')} required className={INPUT} /></Label>
         </div>
         {error && <p role="alert" className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</p>}
         <div className="mt-4 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
@@ -162,41 +165,9 @@ function EditFleetModal({ fleet, fareOptions, companyName, onClose, onSave }) {
   );
 }
 
-function AssignRouteModal({ open, onClose, form, setForm, fleets, routes, saving, message, onSubmit }) {
-  const set = (key) => (event) => setForm((prev) => ({ ...prev, [key]: event.target.value }));
-  return (
-    <Modal open={open} onClose={onClose} title="Assign route to fleet" fullScreenOnMobile>
-      <form onSubmit={onSubmit}>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Label text="Fleet">
-            <select value={form.fleet_id} onChange={set('fleet_id')} required className={INPUT}>
-              <option value="">Select fleet</option>
-              {fleets.map((fleet) => <option key={fleet.fleet_id} value={fleet.fleet_id}>{fleet.plate_number}</option>)}
-            </select>
-          </Label>
-          <Label text="Route">
-            <select value={form.route_id} onChange={set('route_id')} required className={INPUT}>
-              <option value="">Select route</option>
-              {routes.map((route) => <option key={route.route_id} value={route.route_id}>{route.route_name}</option>)}
-            </select>
-          </Label>
-          <Label text="Operating start"><input type="time" value={form.start_time} onChange={set('start_time')} required className={INPUT} /></Label>
-          <Label text="Operating end"><input type="time" value={form.end_time} onChange={set('end_time')} required className={INPUT} /></Label>
-        </div>
-        <FormMessage message={message} />
-        <div className="mt-6 flex justify-end gap-2">
-          <button type="button" onClick={onClose} className={SECONDARY}>Cancel</button>
-          <button type="submit" disabled={saving} className={PRIMARY}>{saving ? 'Assigning...' : 'Assign route'}</button>
-        </div>
-      </form>
-    </Modal>
-  );
-}
-
 // Batch 60 (user, 2026-11-11): `trip` is the trip asked for (a dashboard or crew alert), else the bus's running or late
 // trip. The advice shown is this trip's own (it used to be matched by route name, so another bus's late trip showed here).
 function TrackFleetModal({ row, trip, advice, saving, error, onDecide, onClose, onOpenGoogleMaps }) {
-  const pct = trip ? loadPct(trip) : null;
   const tripAdvice = trip ? advice.find((item) => Number(item.tripId) === Number(trip.trip_id)) : null;
   const running = trip ? LIVE_STATUSES.includes(String(trip.status).toLowerCase()) : false;
   return (
@@ -223,11 +194,11 @@ function TrackFleetModal({ row, trip, advice, saving, error, onDecide, onClose, 
             <div><dt className="text-xs text-slate-500">Scheduled departure</dt><dd className="font-semibold text-slate-900">{departureLabel(trip)}</dd></div>
             <div><dt className="text-xs text-slate-500">Driver</dt><dd className="font-semibold text-slate-900">{personName(trip.driver) ?? 'Not assigned'}</dd></div>
             <div><dt className="text-xs text-slate-500">Chauffeur</dt><dd className="font-semibold text-slate-900">{personName(trip.conductor) ?? 'Not assigned'}</dd></div>
-            <div><dt className="text-xs text-slate-500">Tickets sold</dt><dd className="font-semibold text-slate-900">{ticketsSold(trip)} of {capacityOf(trip) || '-'}{pct === null ? '' : ` (${pct}%)`}</dd></div>
-            {/* §4.7: passengers on board now (scanned on or sold on the bus, not yet off), from the server. */}
-            <div><dt className="text-xs text-slate-500">On board now</dt><dd data-testid="onboard-now" className="font-semibold text-slate-900">{trip.onboard_count == null ? 'Not provided' : `${trip.onboard_count} of ${capacityOf(trip) || '-'}`}</dd></div>
-            {/* Batch 76 (user): the leg's passenger count, the figures an inspector checks against the bus. */}
-            <div className="sm:col-span-2"><dt className="text-xs text-slate-500">Passengers</dt><dd data-testid="passenger-count-line" className="font-semibold text-slate-900">{passengerCountLine(trip.passenger_count)}</dd></div>
+            {/* 2026-11-26 (user): tickets sold is a count only. 2026-11-27 (user): the load is the passengers on board now
+                (scanned on or sold on the bus, not yet off, from the server); "Seats taken now" and the Passengers line
+                are gone (the same figures twice). */}
+            <div><dt className="text-xs text-slate-500">Tickets sold</dt><dd data-testid="tickets-sold" className="font-semibold text-slate-900">{ticketsSold(trip)}</dd></div>
+            <div><dt className="text-xs text-slate-500">On board now</dt><dd data-testid="onboard-now" className="font-semibold text-slate-900">{onboardLine(trip)}</dd></div>
             <div><dt className="text-xs text-slate-500">Trip status</dt><dd className="font-semibold capitalize text-slate-900">{String(trip.status).replace('-', ' ')}</dd></div>
           </dl>
           <section aria-label="Reroute advice">
@@ -251,14 +222,22 @@ function TrackFleetModal({ row, trip, advice, saving, error, onDecide, onClose, 
  * Batch 31 Phase 3: the Operator's Fleets page. One row per bus; its status is derived from today's trips and its last
  * GPS report (utils/operatorFleetView.js). There is no maintenance state and no progress bar: neither exists in the data.
  */
+/** 2026-11-27 (user): passengers on board now out of the seats, with the load ("7 of 30 (23%)"). */
+function onboardLine(trip) {
+  if (trip?.onboard_count == null) return 'Not provided';
+  const onboard = Number(trip.onboard_count) || 0;
+  const capacity = capacityOf(trip);
+  return capacity > 0 ? `${onboard} of ${capacity} (${Math.round((onboard / capacity) * 100)}%)` : `${onboard} of -`;
+}
+
 export default function FleetsPage({ fleets, routes, trips, onRefresh, companyName = null, trackRequest = null, onTrackHandled = () => {}, view = 'fleets', onViewChange = () => {} }) {
   // Batch 61 (advisor, 2026-11-13): the fare rules were below the fleet list and went unnoticed; they are a tab now.
   const showFleets = view !== 'fareRules';
   const nowMs = useNow();
   const fareOptions = useFareOptions();
   const {
-    manageMsg, clearManageMsg, manageSaving, fleetForm, setFleetForm, assignForm, setAssignForm,
-    fleetLocations, refreshFleetLocations, handleCreateFleet, handleAssignRoute, openFleetMap, handleUpdateFleet,
+    manageMsg, clearManageMsg, manageSaving, fleetForm, setFleetForm,
+    fleetLocations, refreshFleetLocations, handleCreateFleet, openFleetMap, handleUpdateFleet, nextBodyNo, loadNextBodyNo,
   } = useFleetsTab({ onRefresh });
   const { savingTripId, error, decide } = useDispatchAdvice({ onSaved: onRefresh });
 
@@ -266,7 +245,7 @@ export default function FleetsPage({ fleets, routes, trips, onRefresh, companyNa
   // Batch 53 item 7 (user's design): search by plate or body number; a card per bus, details on demand.
   const [query, setQuery] = useState('');
   const [openDetails, setOpenDetails] = useState(null);
-  const [modal, setModal] = useState(null); // 'add' | 'assign' | null
+  const [modal, setModal] = useState(null); // 'add' | null
   const [trackedFleetId, setTrackedFleetId] = useState(null);
   // Batch 60: the trip an alert asked about (null: the bus's running or late trip).
   const [trackedTripId, setTrackedTripId] = useState(null);
@@ -274,7 +253,8 @@ export default function FleetsPage({ fleets, routes, trips, onRefresh, companyNa
   const canManage = useCanManageCompany();
   const [notice, setNotice] = useState('');
 
-  const rows = useMemo(() => buildFleetRows({ fleets, trips, locations: fleetLocations, nowMs }), [fleets, trips, fleetLocations, nowMs]);
+  // 2026-11-25 (user): a bus added in the last 24 hours is shown first and highlighted.
+  const rows = useMemo(() => newFirst(buildFleetRows({ fleets, trips, locations: fleetLocations, nowMs }), (row) => row.fleet.created_at), [fleets, trips, fleetLocations, nowMs]);
   const needle = query.trim().toLowerCase();
   const shown = filterFleetRows(rows, filter).filter((row) => !needle || [row.fleet.plate_number, row.fleet.body_no, row.fleet.bus_company_name].some((v) => String(v || '').toLowerCase().includes(needle)));
   const counts = (key) => rows.filter((row) => row.status.key === key).length;
@@ -306,8 +286,7 @@ export default function FleetsPage({ fleets, routes, trips, onRefresh, companyNa
 
   const closeModal = () => setModal(null);
   const submitFleet = async (event) => { if (await handleCreateFleet(event)) { setModal(null); setNotice('Fleet created successfully.'); } };
-  const submitAssign = async (event) => { if (await handleAssignRoute(event)) { setModal(null); setNotice('Route assigned to fleet successfully.'); } };
-  const open = (which) => { setNotice(''); clearManageMsg(); setModal(which); };
+  const open = (which) => { setNotice(''); clearManageMsg(); setModal(which); if (which === 'add') void loadNextBodyNo(); };
 
 
   return (
@@ -334,8 +313,7 @@ export default function FleetsPage({ fleets, routes, trips, onRefresh, companyNa
         subtitle="Status is worked out from today's trips and the bus's last GPS report."
         badge={(
           <div className={OP_SPACE.inline}>
-            {canManage && <button type="button" onClick={() => open('assign')} className={SECONDARY}>Assign route</button>}
-            <button type="button" onClick={() => { onRefresh(); void refreshFleetLocations(); }} className={SECONDARY}><RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> Refresh</button>
+            <RefreshButton size="sm" onRefresh={() => Promise.all([onRefresh?.(), refreshFleetLocations()])} />
           </div>
         )}
       >
@@ -350,11 +328,12 @@ export default function FleetsPage({ fleets, routes, trips, onRefresh, companyNa
           <ul className="divide-y divide-slate-200" aria-label="Fleets">
             {shown.map((row) => {
               const expanded = openDetails === row.fleetId;
+              const fresh = isRecentlyAdded(row.fleet.created_at);
               return (
-                <li key={row.fleetId} className="py-4" data-testid="fleet-card">
+                <li key={row.fleetId} className={`py-4 ${fresh ? `${OP_NEW_ROW} -mx-3 rounded-xl px-3` : ''}`} data-testid="fleet-card" data-new={fresh ? 'true' : undefined}>
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <p className="text-lg font-bold text-slate-900">{row.fleet.plate_number}</p>
+                      <p className="flex flex-wrap items-center gap-2 text-lg font-bold text-slate-900">{row.fleet.plate_number}{fresh && <OpNewBadge />}</p>
                       <p className="text-xs text-slate-500">{[row.fleet.body_no, row.fleet.bus_company_name].filter(Boolean).join(' · ') || 'No body number'}</p>
                     </div>
                     <span className="flex shrink-0 flex-wrap justify-end gap-1.5">
@@ -364,13 +343,14 @@ export default function FleetsPage({ fleets, routes, trips, onRefresh, companyNa
                     </span>
                   </div>
                   <dl className="mt-3 grid grid-cols-2 gap-3">
-                    <div><dt className="text-xs text-slate-500">Capacity</dt><dd className="font-semibold text-slate-900">{row.fleet.capacity ?? '-'} passengers</dd></div>
-                    <div><dt className="text-xs text-slate-500">Current route</dt><dd className="font-semibold text-slate-900">{row.routes.length ? row.routes.join(', ') : 'No route'}</dd></div>
+                    <div><dt className="text-xs text-slate-500">Seats</dt><dd className="font-semibold text-slate-900">{row.fleet.seated_capacity ?? '-'} seats</dd></div>
+                    <div><dt className="text-xs text-slate-500">Operating hours</dt><dd className="font-semibold text-slate-900" data-testid="fleet-hours">{operatingHoursText(row.fleet)}</dd></div>
                   </dl>
                   {expanded && (
                     <dl className="mt-3 grid grid-cols-2 gap-3 rounded-lg bg-slate-50 p-3 text-sm" data-testid="fleet-details">
                       <div><dt className="text-xs text-slate-500">Type</dt><dd className="text-slate-900">{row.fleet.fleet_type || 'public'} · {classLabel(row.fleet.vehicle_class) || 'Bus type not set'}</dd></div>
-                      <div><dt className="text-xs text-slate-500">Seats</dt><dd className="text-slate-900">{row.fleet.seated_capacity ?? 0} seated, {row.fleet.standing_capacity ?? 0} standing</dd></div>
+                      <div><dt className="text-xs text-slate-500">Routes it has run</dt><dd className="text-slate-900">{row.routes.length ? row.routes.join(', ') : 'None yet'}</dd></div>
+                      <div><dt className="text-xs text-slate-500">Seats</dt><dd className="text-slate-900">{row.fleet.seated_capacity ?? 0} seats</dd></div>
                       <div><dt className="text-xs text-slate-500">Current or next trip</dt><dd className="text-slate-900">{row.nextTripLabel ?? 'No trip left today'}</dd></div>
                       <div><dt className="text-xs text-slate-500">GPS</dt><dd className="text-slate-900">{row.liveTrip ? (row.gps.state === 'live' ? 'Live' : row.gps.state === 'none' ? 'No GPS' : row.gps.state === 'stale' ? 'Out of date' : row.gps.state === 'weak' ? 'Weak signal' : 'Off route') : (row.lastSeen ? `Last seen ${row.lastSeen}` : '-')}{row.liveTrip && row.lastSeen ? ` · ${row.lastSeen}` : ''}</dd></div>
                     </dl>
@@ -404,11 +384,11 @@ export default function FleetsPage({ fleets, routes, trips, onRefresh, companyNa
 
       {!showFleets && (
         <OpCard>
-          <FareRulesPanel service={OperatorService} fleets={fleets} routes={routes} canCreateGeneral={false} tone="light" readOnly={!canManage} />
+          <FareRulesPanel service={OperatorService} fleets={fleets} routes={routes} canCreateGeneral={canManage} tone="light" readOnly={!canManage} />
         </OpCard>
       )}
 
-      <AddFleetModal companyName={companyName} open={modal === 'add'} onClose={closeModal} form={fleetForm} setForm={setFleetForm} routes={routes} fareOptions={fareOptions} saving={manageSaving} message={manageMsg} onSubmit={submitFleet} />
+      <AddFleetModal companyName={companyName} nextBodyNo={nextBodyNo} open={modal === 'add'} onClose={closeModal} form={fleetForm} setForm={setFleetForm} fareOptions={fareOptions} saving={manageSaving} message={manageMsg} onSubmit={submitFleet} />
       {editingFleet && (
         <EditFleetModal
           fleet={editingFleet}
@@ -422,7 +402,6 @@ export default function FleetsPage({ fleets, routes, trips, onRefresh, companyNa
           }}
         />
       )}
-      <AssignRouteModal open={modal === 'assign'} onClose={closeModal} form={assignForm} setForm={setAssignForm} fleets={fleets} routes={routes} saving={manageSaving} message={manageMsg} onSubmit={submitAssign} />
       <TrackFleetModal
         row={tracked}
         trip={trackedTrip}

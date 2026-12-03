@@ -1,17 +1,18 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { priorityAfterClaim } from '../../utils/ticketExtras';
 import {
   AlertCircle,
   Bus,
   CalendarDays,
   Download,
   Gauge,
-  Play,
-  RefreshCw,
   Ticket,
   UserCheck,
 } from 'lucide-react';
 import DropOffGroups from './DropOffGroups';
 import PairingScreen from './PairingScreen';
+import RefreshButton from '../ui/RefreshButton';
+import InfoTip from '../ui/InfoTip';
 import StaffPortalLayout from './StaffPortalLayout';
 import ProfilePage from '../Account/ProfilePage';
 import FirstPasswordPrompt from '../Account/FirstPasswordPrompt';
@@ -41,7 +42,10 @@ import { BOARDING_NOT_STARTED, BOARDING_OPEN_STATUSES, ticketingReason } from '.
 import { claimReviewState } from '../../utils/discountClaim';
 import { passengerCountRows } from '../../utils/passengerCount';
 import DiscountReviewDialog from './Crew/DiscountReviewDialog';
-import { boardingStopsForLeg, checkInLabel, destinationsAhead, destinationsNotPassed, isOnsiteFormComplete, orderedStopsForLeg, placesLeft, stopLabel } from '../../utils/cashTicket';
+import BaggageChargeDialog from './Crew/BaggageChargeDialog';
+import ScanResultDialog from './Crew/ScanResultDialog';
+import useBaggageCharges from '../../api/hooks/Staff/useBaggageCharges';
+import { MAX_CASH_TICKETS, boardingStopsForLeg, cashSaleTotal, checkInLabel, checkInsByStop, destinationsAhead, destinationsNotPassed, isOnsiteFormComplete, onsiteQuantity, orderedStopsForLeg, placesLeft, stopLabel } from '../../utils/cashTicket';
 import { isExpress } from '../../utils/serviceType';
 import ServiceTypeChip from '../ui/ServiceTypeChip';
 import { deriveTripStatus } from '../../utils/tripStatus';
@@ -57,6 +61,13 @@ import { clock12 } from '../../utils/clock';
 // planning — so it groups here, not with Schedule); Calendar becomes
 // Schedule. Start/End Shift move to the persistent header, matching the
 // Driver portal's existing pattern (see header buttons below).
+// Batch 76: the priority seat types offered on a cash sale (the server's booking.priority.types).
+const ONSITE_PRIORITY_TYPES = [
+  { key: 'senior', label: 'Senior citizen' },
+  { key: 'pwd', label: 'Person with disability' },
+  { key: 'pregnant', label: 'Pregnant' },
+];
+
 const NAV_ITEMS = [
   // Batch 61 (advisor): short labels for the phone's bottom bar.
   { key: 'dashboard', label: 'Home', icon: Gauge },
@@ -149,10 +160,10 @@ function ConductorDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
   const [onsiteDiscountError, setOnsiteDiscountError] = useState('');
   const [onsiteDiscountTypeKey, setOnsiteDiscountTypeKey] = useState('');
   const [onsiteDiscountIdChecked, setOnsiteDiscountIdChecked] = useState(false);
-  // Batch 76: the cash sale's priority seat and baggage.
+  // Batch 76: the cash sale's priority seat. 2026-11-25 (user): its baggage size ('' for none) and paper stub number.
   const [onsitePriority, setOnsitePriority] = useState('');
-  const [onsiteBaggage, setOnsiteBaggage] = useState(false);
-  const [confirmStart, setConfirmStart] = useState(false);
+  const [onsiteBaggageSize, setOnsiteBaggageSize] = useState('');
+  const [onsiteBaggageStub, setOnsiteBaggageStub] = useState('');
   // 2026-10-28 (§4.5): no opening cash at Start Shift. Chauffeurs are not given petty cash, so a shift starts at 0.
   // Batch 29: End Shift asks for the cash counted and handed over; the Operator confirms it on the web dashboard.
   const [confirmEnd, setConfirmEnd] = useState(false);
@@ -195,11 +206,10 @@ function ConductorDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
     onsiteForm, setOnsiteForm,
     cashForm,
     midTripAvailable,
-    boardingPoint,
     boardingView,
-    refreshBoardingPoint,
     checkIns,
     checkInBusy,
+    checkInNotice,
     handlePassengerIn,
     quoteNonce,
     loading,
@@ -227,9 +237,7 @@ function ConductorDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
     shiftBlocks,
     printOnsiteReceipt,
     occSeated,
-    occStanding,
     occSeatedCap,
-    occStandingCap,
     occTotalCap,
     occupiedTotal,
     cashCapacity,
@@ -242,6 +250,7 @@ function ConductorDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
     loadData,
     loadOccupancy,
     loadEarnings,
+    loadPassengers,
     handleStartShift,
   refreshEndBlockedReason,
     handleEndShift,
@@ -254,7 +263,7 @@ function ConductorDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
     handleOnsiteCheckout,
     handleConfirmedOnsiteCheckout,
     handleLogout,
-  } = useConductorDashboardData({ onLogout, pairing });
+  } = useConductorDashboardData({ onLogout, pairing, refreshPairingStatus });
   useEffect(() => {
     let active = true;
     ConductorService.getOnsiteDiscountTypes()
@@ -280,13 +289,15 @@ function ConductorDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
       discount_type_key: onsiteDiscountTypeKey,
       discount_id_checked: onsiteDiscountIdChecked,
       priority_type: onsitePriority,
-      baggage: onsiteBaggage,
+      baggage_size: onsiteBaggageSize,
+      baggage_stub: onsiteBaggageStub.trim(),
     }, onsiteQuote.status === 'ready' ? onsiteQuote.amount : null);
     if (completed) {
       setOnsiteDiscountTypeKey('');
       setOnsiteDiscountIdChecked(false);
       setOnsitePriority('');
-      setOnsiteBaggage(false);
+      setOnsiteBaggageSize('');
+      setOnsiteBaggageStub('');
     }
   };
   // Batch 27: the cash ticket offers real stopping stops in the order this leg travels
@@ -300,7 +311,21 @@ function ConductorDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
   const byBusPosition = cashForm.boarding_mode === 'gps';
   // Passenger In (2026-10-26): a checked-in passenger's fare counts from the stop kept at check-in.
   const byCheckIn = cashForm.boarding_mode === 'checkin';
+  // 2026-11-23 (advisor): Quantity. One person's sale (check-in, discount, priority seat) is always one ticket.
+  const singleTicketOnly = byCheckIn || Boolean(onsiteDiscountTypeKey) || Boolean(onsitePriority);
+  const saleQuantity = onsiteQuantity(cashForm, { discount: Boolean(onsiteDiscountTypeKey), priority: Boolean(onsitePriority) });
   const selectedCheckIn = byCheckIn ? checkIns.find((c) => String(c.id) === String(cashForm.pending_boarding_id)) ?? null : null;
+  // 2026-11-24 (user): the waiting passengers grouped by boarding stop. "Issue ticket" fills in the longest-waiting
+  // passenger of that stop, so the Chauffeur only picks where they get off.
+  const checkInGroups = checkInsByStop(checkIns);
+  const destinationRef = useRef(null);
+  const issueCheckInTicket = (group) => {
+    setOnsiteForm((prev) => ({ ...prev, boarding_mode: 'checkin', pending_boarding_id: String(group.next.id), destination_stop_id: '', quantity: 1 }));
+    setTimeout(() => {
+      destinationRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+      destinationRef.current?.focus?.();
+    }, 0);
+  };
   const destinationOptions = byBusPosition
     ? boardingView.destinations.map((d) => ({ stop_id: d.stop_id, stop_name: `${d.stop_name} (${d.distance_km} km)` }))
     : destinationsNotPassed(
@@ -318,7 +343,16 @@ function ConductorDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
     ready: formReady,
     refreshKey: `${byBusPosition ? boardingView.distanceFromOriginKm : 0}-${quoteNonce}`,
     discount: { discount_type_key: onsiteDiscountTypeKey, discount_id_checked: onsiteDiscountIdChecked },
-    baggage: onsiteBaggage,
+    baggageSize: onsiteBaggageSize,
+  });
+  // 2026-11-25 (user): the Fare Amount box shows everything to collect: the fare times the tickets, plus the baggage.
+  const saleTotal = onsiteQuote.status === 'ready' ? cashSaleTotal({ fare: onsiteQuote.amount, quantity: saleQuantity, baggageFee: onsiteQuote.baggageFee }) : null;
+  // 2026-11-25 (user): baggage paid in cash on board, for a passenger in the list.
+  const baggageCharges = useBaggageCharges({
+    onChanged: () => {
+      void loadPassengers();
+      void loadEarnings();
+    },
   });
 
   const headerBadge = resolveConductorHeaderBadge({
@@ -359,11 +393,13 @@ function ConductorDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
     tripStatus: trip?.status,
     endBlockedReason: shiftState?.endBlockedReason || '',
     inFlight: actionInFlight,
+    shiftCancelled: shiftState?.shiftCancelled === true,
   });
   const pressStep = (key) => {
     if (key === 'accept') setActiveTab('schedule');
     else if (key === 'pair') setPairingOpen(true);
-    else if (key === 'startShift') setConfirmStart(true);
+    // 2026-11-27 (user): Start shift starts at once (no confirmation pop-up).
+    else if (key === 'startShift') void handleStartShift();
     else if (key === 'endShift') { void refreshEndBlockedReason(); setConfirmEnd(true); }
     else if (key === 'tickets') setActiveTab('occupancy');
   };
@@ -401,13 +437,7 @@ function ConductorDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
             <span className={`crew-chip ${headerBadge.tone}`}>
               {headerBadge.label}
             </span>
-            <button
-              className="crew-chip-button"
-              onClick={loadData}
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              Refresh
-            </button>
+            <RefreshButton variant="chip" onRefresh={loadData} />
             <NotificationBellButton service={ConductorService} role="conductor" onOpenNotification={openTripFromNotification} />
             {actionMsg && <span className="basis-full rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">{actionMsg}</span>}
           </div>
@@ -650,7 +680,10 @@ function ConductorDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
               {/* Batch 76 (user): the leg's passenger count, for an inspector to compare with the people on the bus. */}
               {expectedBoarding?.passenger_count && (
                 <article data-testid="passenger-count" className="mb-4 rounded-xl border border-slate-200 bg-white px-4 py-3">
-                  <p className="text-xs font-semibold uppercase tracking-wide text-slate-600">Passenger count for this trip</p>
+                  <p className="flex items-center gap-1 text-xs font-semibold uppercase tracking-wide text-slate-600">
+                    Passenger count for this trip
+                    <InfoTip label="About the passenger count" text="On board now should match the people on the bus. Tickets never scanned are not counted as passengers." />
+                  </p>
                   <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 text-sm sm:grid-cols-4">
                     {passengerCountRows(expectedBoarding.passenger_count).map((row) => (
                       <div key={row.key} className={row.key === 'on_board' ? 'col-span-2 sm:col-span-1' : ''}>
@@ -659,7 +692,6 @@ function ConductorDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
                       </div>
                     ))}
                   </dl>
-                  <p className="mt-2 text-xs text-slate-500">On board now should match the people on the bus. Tickets never scanned are not counted as passengers.</p>
                 </article>
               )}
               <div className="staff-grid lg:grid-cols-[1.1fr_1fr]">
@@ -686,8 +718,9 @@ function ConductorDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
                 <article className="staff-card">
                   <h3 className="mb-4 flex items-center gap-2 text-2xl font-bold text-slate-900">Manual Cash Ticket <ServiceTypeChip serviceType={trip?.service_type} /></h3>
                   {tripIsExpress && (
-                    <p role="status" data-testid="express-fare-note" className="mb-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-600">
-                      Express trip: only the stops it serves are listed. A ticket is issued only where an express fare exists for this bus class; if not, the system says &quot;Fare unavailable&quot; and nothing is sold.
+                    <p role="status" data-testid="express-fare-note" className="mb-3 flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-600">
+                      Express trip: only the stops it serves are listed.
+                      <InfoTip label="About express fares" text="A ticket is issued only where an express fare exists for this bus class. If there is none, the system says &quot;Fare unavailable&quot; and nothing is sold." />
                     </p>
                   )}
 
@@ -702,16 +735,49 @@ function ConductorDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
                         >
                           {checkInBusy ? 'Checking in...' : 'Passenger In'}
                         </button>
-                        <p className="mt-1 text-xs text-teal-900">Tap as someone boards between stops. Their fare counts from the last stop passed, however late you collect it.</p>
-                        <p className="mt-1 text-xs font-semibold text-teal-900">{checkIns.length === 1 ? '1 passenger waiting to pay' : `${checkIns.length} passengers waiting to pay`}</p>
+                        {!boardingOpen && <p className="mt-1 text-xs font-semibold text-teal-900">Opens when the Driver starts boarding.</p>}
+                        {checkInNotice && (
+                          <p role={checkInNotice.tone === 'error' ? 'alert' : 'status'} data-testid="passenger-in-notice" className={`mt-2 rounded-md px-2 py-1.5 text-xs font-semibold ${checkInNotice.tone === 'error' ? 'bg-rose-50 text-rose-700' : 'bg-white text-teal-800'}`}>
+                            {checkInNotice.text}
+                          </p>
+                        )}
+                        <p className="mt-1 flex items-center gap-1 text-xs font-semibold text-teal-900">
+                          {checkIns.length === 1 ? '1 passenger waiting to pay' : `${checkIns.length} passengers waiting to pay`}
+                          <InfoTip label="About Passenger In" text="Tap Passenger In as someone boards between stops. Their fare counts from the last stop the bus passed, however late you collect it. It works once the bus has left and passed its first stop." />
+                        </p>
+                        {checkInGroups.length > 0 && (
+                          <ul className="mt-2 space-y-1.5" data-testid="checkin-groups">
+                            {checkInGroups.map((group) => (
+                              <li key={`checkin-group-${group.stop_id ?? 'none'}`} className="flex items-center justify-between gap-2 rounded-md bg-white px-2.5 py-1.5">
+                                <span className="min-w-0 text-sm text-slate-800">
+                                  <span className="font-semibold">After {group.stop_name}</span>
+                                  <span className="whitespace-nowrap text-slate-500"> · {group.count} waiting</span>
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => issueCheckInTicket(group)}
+                                  disabled={!isPaired || !hasOpenShift || !boardingOpen}
+                                  className="shrink-0 rounded-md border border-teal-600 px-2.5 py-1 text-xs font-bold text-teal-700 transition hover:bg-teal-50 disabled:cursor-not-allowed disabled:opacity-60"
+                                  data-testid={`issue-checkin-${group.stop_id ?? 'none'}`}
+                                >
+                                  Issue ticket
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
                       </div>
                     )}
 
                     {midTripAvailable && (
                       <div>
-                        <p className="mb-1 text-sm font-semibold text-slate-700">Where does the passenger board?</p>
-                        <div role="group" aria-label="Boarding point" data-testid="boarding-mode" className="grid grid-cols-3 gap-2">
-                          {[['checkin', 'Checked in'], ['stop', 'At a stop'], ['gps', 'Bus position now']].map(([mode, label]) => (
+                        <p className="mb-1 flex items-center gap-1 text-sm font-semibold text-slate-700">
+                          Where does the passenger board?
+                          <InfoTip label="About the boarding point" text="Checked in: a passenger you tapped in with Passenger In; the fare counts from the stop kept at check-in. At a stop: pick the stop they boarded at." />
+                        </p>
+                        {/* 2026-11-24 (user): "Bus position now" is gone; Passenger In keeps where someone boarded. */}
+                        <div role="group" aria-label="Boarding point" data-testid="boarding-mode" className="grid grid-cols-2 gap-2">
+                          {[['checkin', 'Checked in'], ['stop', 'At a stop']].map(([mode, label]) => (
                             <button
                               key={mode}
                               type="button"
@@ -723,36 +789,6 @@ function ConductorDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
                             </button>
                           ))}
                         </div>
-                      </div>
-                    )}
-
-                    {byBusPosition && (
-                      <div data-testid="boarding-point-status" role="status" className={`rounded-lg border px-3 py-2 text-sm ${boardingView.good ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
-                        {boardingPoint.loading && !boardingPoint.response ? (
-                          <p>Reading the bus position...</p>
-                        ) : boardingView.good ? (
-                          <p>No check-in: the fare counts from the last stop the bus has passed now ({boardingView.distanceFromOriginKm} km along). Use Passenger In as people board so a late collection does not lower the fare.</p>
-                        ) : (
-                          <>
-                            <p className="font-semibold">The bus position can't be used right now.</p>
-                            <p className="mt-0.5 text-xs">{boardingPoint.error || boardingView.message} Pick the boarding stop instead; the fare is then counted from that stop.</p>
-                            <button
-                              type="button"
-                              className="mt-2 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
-                              onClick={() => setOnsiteForm((prev) => ({ ...prev, boarding_mode: 'stop', destination_stop_id: '' }))}
-                            >
-                              Pick the boarding stop
-                            </button>
-                          </>
-                        )}
-                        <button
-                          type="button"
-                          className="mt-2 block text-xs font-semibold underline"
-                          onClick={refreshBoardingPoint}
-                          disabled={boardingPoint.loading}
-                        >
-                          Refresh position
-                        </button>
                       </div>
                     )}
 
@@ -796,6 +832,7 @@ function ConductorDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
                       <label htmlFor="onsite-destination" className="mb-1 block text-sm font-semibold text-slate-700">Select Destination</label>
                       <select
                         id="onsite-destination"
+                        ref={destinationRef}
                         value={onsiteForm.destination_stop_id}
                         onChange={(e) => setOnsiteForm((prev) => ({ ...prev, destination_stop_id: e.target.value }))}
                         disabled={!boardingReady}
@@ -811,19 +848,26 @@ function ConductorDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
                     </div>
 
                     <div>
-                      <label className="mb-1 block text-sm font-semibold text-slate-700">Passenger Type</label>
-                      <select
-                        value={cashForm.seat_type}
-                        onChange={(e) => setOnsiteForm((prev) => ({ ...prev, seat_type: e.target.value }))}
-                        className="h-11 w-full rounded-lg border border-slate-300 bg-slate-800 px-3 text-sm text-white outline-none focus:border-teal-500"
-                      >
-                        <option value="seated">Regular</option>
-                        {cashCapacity.standingOpen && <option value="standing">Standing</option>}
-                      </select>
-                      {!cashCapacity.standingOpen && (
-                        <p className="mt-1 text-xs text-slate-500">Standing is offered once every seat is sold.</p>
+                      <label htmlFor="onsite-quantity" className="mb-1 flex items-center gap-1 text-sm font-semibold text-slate-700">
+                        Quantity
+                        <InfoTip label="About quantity" text={`Tickets to the same stop, paid together, 1 to ${MAX_CASH_TICKETS}. One payment and one receipt with every Ticket ID.`} />
+                      </label>
+                      <input
+                        id="onsite-quantity"
+                        type="number"
+                        min="1"
+                        max={MAX_CASH_TICKETS}
+                        inputMode="numeric"
+                        value={singleTicketOnly ? 1 : onsiteForm.quantity}
+                        disabled={singleTicketOnly}
+                        onChange={(e) => setOnsiteForm((prev) => ({ ...prev, quantity: e.target.value }))}
+                        className="h-11 w-full rounded-lg border border-slate-300 bg-slate-800 px-3 text-sm text-white outline-none focus:border-teal-500 disabled:opacity-60"
+                      />
+                      {singleTicketOnly && (
+                        <p className="mt-1 text-xs text-slate-500">A checked-in passenger, a discount or a priority seat is one ticket at a time.</p>
                       )}
                     </div>
+
 
 
                     <div>
@@ -831,7 +875,12 @@ function ConductorDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
                       <select
                         id="onsite-discount-type"
                         value={onsiteDiscountTypeKey}
-                        onChange={(event) => { setOnsiteDiscountTypeKey(event.target.value); setOnsiteDiscountIdChecked(false); }}
+                        onChange={(event) => {
+                          setOnsiteDiscountTypeKey(event.target.value);
+                          setOnsiteDiscountIdChecked(false);
+                          // 2026-11-24 (user): a senior or PWD discount sets the matching priority seat; another clears it (pregnant stays).
+                          setOnsitePriority((current) => priorityAfterClaim(current, event.target.value, ONSITE_PRIORITY_TYPES, onsiteDiscountTypes));
+                        }}
                         className="h-11 w-full rounded-lg border border-slate-300 bg-slate-800 px-3 text-sm text-white outline-none focus:border-teal-500"
                       >
                         <option value="">No discount</option>
@@ -851,7 +900,7 @@ function ConductorDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
                       )}
                     </div>
 
-                    {/* Batch 76: a priority seat and baggage in the compartment (the baggage fee is added to the fare). */}
+                    {/* Batch 76: a priority seat. 2026-11-25 (user): baggage by size, paid in cash on board. */}
                     <div className="grid gap-3 sm:grid-cols-2">
                       <div>
                         <label htmlFor="onsite-priority" className="mb-1 block text-sm font-semibold text-slate-700">Priority seat</label>
@@ -862,21 +911,38 @@ function ConductorDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
                           className="h-11 w-full rounded-lg border border-slate-300 bg-slate-800 px-3 text-sm text-white outline-none focus:border-teal-500"
                         >
                           <option value="">No</option>
-                          <option value="senior">Senior citizen</option>
-                          <option value="pwd">Person with disability</option>
-                          <option value="pregnant">Pregnant</option>
+                          {ONSITE_PRIORITY_TYPES.map((type) => <option key={type.key} value={type.key}>{type.label}</option>)}
                         </select>
                       </div>
-                      <label className="flex items-center gap-2 self-end pb-2 text-sm font-semibold text-slate-700">
-                        <input
-                          type="checkbox"
-                          checked={onsiteBaggage}
-                          onChange={(event) => setOnsiteBaggage(event.target.checked)}
-                          className="h-4 w-4 rounded border-slate-300 accent-teal-700"
+                      {/* 2026-11-25 (user): baggage by size, paid in cash with the fare (its own payment). */}
+                      <div>
+                        <label htmlFor="onsite-baggage" className="mb-1 block text-sm font-semibold text-slate-700">Baggage in the compartment</label>
+                        <select
+                          id="onsite-baggage"
+                          value={onsiteBaggageSize}
+                          onChange={(event) => setOnsiteBaggageSize(event.target.value)}
+                          className="h-11 w-full rounded-lg border border-slate-300 bg-slate-800 px-3 text-sm text-white outline-none focus:border-teal-500"
                           data-testid="onsite-baggage"
-                        />
-                        Baggage in the compartment
-                      </label>
+                        >
+                          <option value="">No baggage</option>
+                          {baggageCharges.fees.map((fee) => <option key={fee.key} value={fee.key}>{fee.label} - &#8369;{Number(fee.amount).toFixed(2)} ({fee.hint})</option>)}
+                        </select>
+                      </div>
+                      {onsiteBaggageSize && (
+                        <div className="sm:col-span-2">
+                          <label htmlFor="onsite-baggage-stub" className="mb-1 block text-sm font-semibold text-slate-700">Baggage stub number (optional)</label>
+                          <input
+                            id="onsite-baggage-stub"
+                            type="text"
+                            maxLength={30}
+                            value={onsiteBaggageStub}
+                            onChange={(event) => setOnsiteBaggageStub(event.target.value)}
+                            placeholder="From the paper baggage stub"
+                            className="h-11 w-full rounded-lg border border-slate-300 px-3 text-sm outline-none focus:border-teal-500"
+                            data-testid="onsite-baggage-stub"
+                          />
+                        </div>
+                      )}
                     </div>
 
                     <div data-testid="onsite-fare">
@@ -886,15 +952,13 @@ function ConductorDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
                         aria-live="polite"
                         className={`flex min-h-14 w-full items-center rounded-lg border px-3 py-2 ${onsiteQuote.status === 'ready' ? 'border-emerald-300 bg-emerald-50' : onsiteQuote.status === 'error' ? 'border-red-200 bg-red-50' : 'border-slate-300 bg-slate-100'}`}
                       >
-                        {onsiteQuote.status === 'ready' && <span className="font-data text-3xl font-bold text-emerald-800">&#8369;{onsiteQuote.amount.toFixed(2)}</span>}
+                        {onsiteQuote.status === 'ready' && <span className="font-data text-3xl font-bold text-emerald-800" data-testid="onsite-fare-total">&#8369;{saleTotal.total.toFixed(2)}</span>}
                         {onsiteQuote.status === 'loading' && <span className="text-sm text-slate-600">Working out the fare...</span>}
                         {onsiteQuote.status === 'error' && <span role="alert" className="text-sm font-semibold text-red-700">{onsiteQuote.message}</span>}
                         {onsiteQuote.status === 'idle' && <span className="text-sm text-slate-600">Select boarding point and destination first</span>}
                       </output>
-                      {onsiteQuote.status === 'ready' && onsiteQuote.baggageFee > 0 && (
-                        <p className="mt-1 text-sm font-semibold text-slate-800" data-testid="onsite-baggage-fee">
-                          Plus baggage &#8369;{onsiteQuote.baggageFee.toFixed(2)}. Collect &#8369;{(onsiteQuote.amount + onsiteQuote.baggageFee).toFixed(2)}.
-                        </p>
+                      {saleTotal?.breakdown && (
+                        <p className="mt-1 text-sm font-semibold text-slate-800" data-testid="onsite-fare-breakdown">{saleTotal.breakdown}</p>
                       )}
                       {onsiteQuote.status === 'ready' && onsiteQuote.discountAmount > 0 && (
                         <p className="mt-1 text-xs text-slate-600" data-testid="onsite-fare-discount">
@@ -903,9 +967,6 @@ function ConductorDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
                       )}
                       {onsiteQuote.status === 'ready' && onsiteDiscountTypeKey && !onsiteDiscountIdChecked && (
                         <p className="mt-1 text-xs text-amber-700">Tick the ID check to see the discounted fare.</p>
-                      )}
-                      {byBusPosition && onsiteQuote.status === 'ready' && (
-                        <p className="mt-1 text-xs text-slate-500">Without a check-in the fare follows the bus. Use Refresh position just before you sell.</p>
                       )}
                       {byCheckIn && onsiteQuote.status === 'ready' && (
                         <p className="mt-1 text-xs text-slate-500">Counted from {selectedCheckIn?.stop_name}, where this passenger was checked in.</p>
@@ -925,13 +986,7 @@ function ConductorDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
                     {ticketingBlocked && <p data-testid="ticketing-reason" className="text-xs text-amber-700">{ticketingBlocked}</p>}
 
                     <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
-                        onClick={loadOccupancy}
-                      >
-                        Refresh Load
-                      </button>
+                      <RefreshButton size="sm" label="Refresh Load" onRefresh={loadOccupancy} />
                       <button
                         type="button"
                         className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
@@ -948,13 +1003,12 @@ function ConductorDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
                     </div>
 
                     <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600" data-testid="capacity-summary">
-                      <p className="font-semibold text-slate-800">On board {cashCapacity.onboard} / {cashCapacity.capacity || '-'} · Tickets sold {cashCapacity.sold} · Places left {cashCapacity.remaining ?? '-'}</p>
+                      <p className="font-semibold text-slate-800">On board {cashCapacity.onboard} / {cashCapacity.capacity || '-'} · Tickets sold {expectedBoarding?.passenger_count?.tickets_sold ?? cashCapacity.sold} · Places left {cashCapacity.remaining ?? '-'}</p>
                       {cashCapacity.isFull && (
                         <p role="alert" data-testid="bus-full-notice" className="mt-1 font-semibold text-red-700">The bus is full. No more tickets can be issued.</p>
                       )}
                       <p>Total capacity: {occTotalCap} seats</p>
                       <p>Seated: {occSeated} / {occSeatedCap}</p>
-                      <p>Standing: {occStanding} / {occStandingCap}</p>
                       {onsiteReceipt?.payment?.transaction_reference && (
                         <p className="mt-1 text-slate-700">Last receipt: {onsiteReceipt.payment.transaction_reference}</p>
                       )}
@@ -1022,11 +1076,21 @@ function ConductorDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
                                   {p.passenger_name ?? p.passenger?.name ?? 'Guest'}
                                   {/* Batch 76: priority seat and baggage, so the Chauffeur can seat and load them. */}
                                   {p.priority_label && <span className="ml-1.5 rounded-full bg-violet-100 px-2 py-0.5 text-xs font-semibold text-violet-800">Priority: {p.priority_label}</span>}
-                                  {p.baggage && <span className="ml-1.5 rounded-full bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-700">Baggage</span>}
+                                  {/* 2026-11-25 (user): declared or paid baggage stands out, with what was paid on board. */}
+                                  {(p.baggage || Number(p.baggage_paid) > 0) && (
+                                    <span className={`ml-1.5 rounded-full px-2 py-0.5 text-xs font-semibold ${Number(p.baggage_paid) > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900'}`} data-testid={`baggage-chip-${p.ticket_id}`}>
+                                      {Number(p.baggage_count) > 1 ? `${p.baggage_count}x ` : ''}{Number(p.baggage_paid) > 0 ? `Baggage paid \u20B1${Number(p.baggage_paid).toFixed(2)}` : 'Baggage: collect on board'}
+                                    </span>
+                                  )}
                                 </td>
                                 <td className="py-3"><span className="rounded-full border border-slate-200 px-2 py-1 text-xs capitalize text-slate-600">{p.seat_type}</span></td>
                                 <td className="py-3 text-slate-600">{p.destination_display}{p.discount_claim && <span className="block text-xs font-semibold text-amber-800">{claimReviewState(p.discount_claim).text}</span>}</td>
                                 <td className="py-3">
+                                  {p.ticket_id && !p.alighted_at && (
+                                    <button type="button" onClick={() => baggageCharges.open(p)} disabled={!boardingOpen} className={`mb-1 mr-1 inline-flex rounded-lg px-2.5 py-1.5 text-xs font-bold disabled:opacity-60 ${p.baggage && !(Number(p.baggage_paid) > 0) ? 'bg-amber-500 text-white hover:bg-amber-600' : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}`} data-testid={`baggage-open-${p.ticket_id}`}>
+                                      Baggage
+                                    </button>
+                                  )}
                                   {claimReviewState(p.discount_claim).reviewable && (
                                     <button type="button" onClick={() => openDiscountReview({ ticketId: p.ticket_id, passengerName: p.passenger_name, claim: p.discount_claim })} disabled={!boardingOpen} className="mb-1 mr-1 inline-flex rounded-lg bg-amber-600 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-amber-700 disabled:opacity-60">Review discount</button>
                                   )}
@@ -1118,7 +1182,7 @@ function ConductorDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
               <div className="staff-card mb-4" data-testid="shift-cash">
                 <p className="text-xs text-slate-400">Expected cash on hand (this shift)</p>
                 <p className="font-data mt-1 text-xl font-bold text-slate-900">₱{Number(earnings.shift.expected_cash).toFixed(2)}</p>
-                <p className="mt-1 text-xs text-slate-500">{Number(earnings.shift.opening_cash) > 0 ? `Opening ₱${Number(earnings.shift.opening_cash).toFixed(2)} + ` : ''}Cash sales ₱{Number(earnings.shift.cash_sales).toFixed(2)} - cash refunds ₱{Number(earnings.shift.cash_refunds).toFixed(2)}</p>
+                <p className="mt-1 text-xs text-slate-500">{Number(earnings.shift.opening_cash) > 0 ? `Opening ₱${Number(earnings.shift.opening_cash).toFixed(2)} + ` : ''}Cash sales ₱{Number(earnings.shift.cash_sales).toFixed(2)}{Number(earnings.shift.baggage_cash) > 0 ? ` + baggage ₱${Number(earnings.shift.baggage_cash).toFixed(2)}` : ''} - cash refunds ₱{Number(earnings.shift.cash_refunds).toFixed(2)}</p>
               </div>
             )}
             {Array.isArray(earnings?.unpaid_check_ins) && earnings.unpaid_check_ins.length > 0 && (
@@ -1134,7 +1198,7 @@ function ConductorDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
             <div className="staff-card staff-card-flush overflow-hidden">
               <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
                 <p className="text-sm font-bold text-slate-900">Trip Breakdown</p>
-                <button className="text-xs text-teal-600 hover:text-teal-700" onClick={loadEarnings}>Refresh</button>
+                <RefreshButton size="sm" onRefresh={loadEarnings} />
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full min-w-96 text-left text-sm">
@@ -1182,13 +1246,18 @@ function ConductorDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
               onPaired={() => {
                 void refreshPairingStatus();
                 void loadData();
+                // 2026-11-23 (advisor): straight to ticketing once paired.
+                setPairingOpen(false);
+                setActiveTab('occupancy');
               }}
             />
 
             {isPaired && !showNoCurrentTripState && (
               <article className="max-w-xl staff-card staff-card-roomy">
-                <h3 className="text-lg font-bold text-slate-900">Verify Daily PIN</h3>
-                <p className="mt-1 text-xs text-slate-500">Manual PIN verification uses the same assignment checks and trip context.</p>
+                <h3 className="flex items-center gap-1 text-lg font-bold text-slate-900">
+                  Verify Daily PIN
+                  <InfoTip label="About the daily PIN" text="Manual PIN verification uses the same assignment checks and trip context." />
+                </h3>
                 <div className="mt-4 flex gap-2">
                   <input
                     type="text"
@@ -1244,6 +1313,15 @@ function ConductorDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
 
       {/* Batch 75: the ID check for a discount claimed online. */}
       <DiscountReviewDialog target={discountReview} busy={discountReviewBusy} error={discountReviewError} onDecide={decideDiscount} onClose={closeDiscountReview} />
+      {/* 2026-11-25 (user): baggage paid in cash on board. */}
+      {/* 2026-11-26 (user): the scan result pop-up (hidden while the discount check or the Baggage pop-up is open). */}
+      <ScanResultDialog
+        scanResult={!discountReview && !baggageCharges.target ? scanResult : null}
+        groupScanResult={!discountReview && !baggageCharges.target ? groupScanResult : null}
+        onClose={() => { setScanResult(null); setGroupScanResult(null); }}
+        onCollectBaggage={(target) => { setScanResult(null); setGroupScanResult(null); baggageCharges.open(target); }}
+      />
+      <BaggageChargeDialog target={baggageCharges.target} fees={baggageCharges.fees} busy={baggageCharges.busy} error={baggageCharges.error} onRecord={baggageCharges.record} onTakeBack={baggageCharges.takeBack} onClose={baggageCharges.close} />
 
       {/* End Shift confirmation: the Chauffeur declares the cash handed over (Batch 29). */}
       {confirmEnd && (
@@ -1255,6 +1333,7 @@ function ConductorDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
               <dl className="mb-4 space-y-2 rounded-lg bg-slate-800 p-3 text-sm" data-testid="end-shift-cash">
                 {Number(endCash.opening_cash) > 0 && <div className="flex justify-between"><dt className="text-slate-500">Opening cash</dt><dd className="font-data text-slate-100">₱{Number(endCash.opening_cash).toFixed(2)}</dd></div>}
                 <div className="flex justify-between"><dt className="text-slate-500">Cash sales</dt><dd className="font-data text-slate-100">₱{Number(endCash.cash_sales).toFixed(2)}</dd></div>
+                {Number(endCash.baggage_cash) > 0 && <div className="flex justify-between"><dt className="text-slate-500">Baggage</dt><dd className="font-data text-slate-100">₱{Number(endCash.baggage_cash).toFixed(2)}</dd></div>}
                 <div className="flex justify-between"><dt className="text-slate-500">Cash refunds</dt><dd className="font-data text-slate-100">- ₱{Number(endCash.cash_refunds).toFixed(2)}</dd></div>
                 <div className="flex justify-between border-t border-slate-700 pt-2"><dt className="text-slate-400">Expected cash</dt><dd className="font-data font-semibold text-slate-100">₱{Number(endCash.expected_cash).toFixed(2)}</dd></div>
               </dl>
@@ -1270,24 +1349,6 @@ function ConductorDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
         </ModalShell>
       )}
 
-      {/* Start Shift confirmation (header toggle is the only entry point) */}
-      {confirmStart && (
-        <ModalShell label="Start shift" onClose={() => setConfirmStart(false)} closeOnOverlay={false} overlayClassName="bg-black/60">
-          <div className="w-full max-w-sm rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-2xl">
-            <h3 className="mb-2 text-base font-bold text-slate-100">Start Shift?</h3>
-            <p className="mb-4 text-sm text-slate-400">Confirm your assignment. You will be taken to the Ticketing screen.</p>
-            <dl className="mb-4 space-y-2 rounded-lg bg-slate-800 p-3 text-sm">
-              <div className="flex justify-between"><dt className="text-slate-500">Fleet</dt><dd className="font-semibold text-slate-100">{todayAssignedTrip?.fleet_route?.fleet?.plate_number ?? '-'}</dd></div>
-              <div className="flex justify-between"><dt className="text-slate-500">Route</dt><dd className="font-semibold text-slate-100">{todayAssignedTrip?.fleet_route?.route?.route_name ?? '-'}</dd></div>
-              <div className="flex justify-between"><dt className="text-slate-500">Schedule</dt><dd className="font-data text-slate-100">{formatTripSchedule(todayAssignedTrip)}</dd></div>
-            </dl>
-            <div className="flex gap-2">
-              <button type="button" onClick={() => setConfirmStart(false)} className="flex-1 rounded-lg border border-slate-700 px-4 py-2 text-sm text-slate-300 hover:bg-slate-800">Cancel</button>
-              <button type="button" onClick={() => { setConfirmStart(false); handleStartShift(); }} className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-teal-500 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-600 disabled:opacity-50">Start Shift <Play className="h-4 w-4" /></button>
-            </div>
-          </div>
-        </ModalShell>
-      )}
 
       {/* ── Onsite Checkout Confirmation Modal ─────────────────────── */}
       {confirmCheckout && (
@@ -1296,12 +1357,12 @@ function ConductorDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
             <h3 className="mb-2 text-base font-bold text-slate-100">Save this cash payment?</h3>
             <p className="mb-4 text-sm text-slate-400">This will create a payment record. <strong className="text-amber-300">This cannot be undone.</strong></p>
             <dl className="mb-4 grid grid-cols-2 gap-2 rounded-lg bg-slate-800 p-3 text-sm">
-              <div><dt className="text-xs text-slate-500">Passenger Type</dt><dd className="font-semibold text-slate-100 capitalize">{cashForm.seat_type}</dd></div>
+              <div><dt className="text-xs text-slate-500">Tickets</dt><dd className="font-semibold text-slate-100" data-testid="confirm-quantity">{saleQuantity}</dd></div>
               <div><dt className="text-xs text-slate-500">Trip ID</dt><dd className="font-semibold text-slate-100">#{trip?.trip_id}</dd></div>
               {onsiteQuote.status === 'ready' && (
                 <div className="col-span-2">
-                  <dt className="text-xs text-slate-500">{onsiteQuote.baggageFee > 0 ? 'Fare and baggage to collect' : 'Fare to collect'}</dt>
-                  <dd className="font-data text-2xl font-bold text-emerald-300">&#8369;{(onsiteQuote.amount + (onsiteQuote.baggageFee || 0)).toFixed(2)}</dd>
+                  <dt className="text-xs text-slate-500">{onsiteQuote.baggageFee > 0 ? 'Fare and baggage to collect' : 'Fare to collect'}{saleTotal?.breakdown ? ` (${saleTotal.breakdown})` : ''}</dt>
+                  <dd className="font-data text-2xl font-bold text-emerald-300">&#8369;{saleTotal ? saleTotal.total.toFixed(2) : '0.00'}</dd>
                 </div>
               )}
             </dl>
@@ -1338,9 +1399,8 @@ function ConductorDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
                   ['Status', td.status],
                   ['Fleet', fleet.plate_number || '—'],
                   ['Fleet type', fleet.fleet_type || '—'],
-                  ['Total capacity', fleet.capacity ?? '—'],
+                  ['Seats', fleet.seated_capacity ?? '—'],
                   ['Seats left', placesLeft(fleet, td, 'seated')],
-                  ['Standing places left', placesLeft(fleet, td, 'standing')],
                 ].map(([k, v]) => (
                   <div key={k} className="flex items-center justify-between gap-4 border-b border-slate-800 pb-2">
                     <span className="text-slate-500 capitalize">{k}</span>

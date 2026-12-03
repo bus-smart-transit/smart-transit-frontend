@@ -29,24 +29,34 @@ export const fleetIdOf = (trip) => {
 };
 export const plateOf = (trip) => trip?.fleet_route?.fleet?.plate_number || 'Fleet pending';
 
-/** Tickets sold for the trip: the trip's own counters (the same definition the sale block uses). */
-export function ticketsSold(trip) {
+/**
+ * Seats taken now: the trip's own counters (the same definition the sale block uses). 2026-11-26 (user): a passenger
+ * who gets off gives the seat back, so this goes down at drop-offs and is the live load.
+ */
+export function seatsTaken(trip) {
   const total = Number(trip?.total_occupancy);
   if (Number.isFinite(total)) return total;
   return Number(trip?.current_seated_capacity ?? 0) + Number(trip?.current_standing_capacity ?? 0);
 }
 
+/** Tickets sold for the trip: the server's paid-ticket count (passenger_count), else the seat counters. */
+export function ticketsSold(trip) {
+  const sold = Number(trip?.passenger_count?.tickets_sold);
+  return Number.isFinite(sold) ? sold : seatsTaken(trip);
+}
+
+/** 2026-11-23: standing is no longer sold (LTFRB), so a bus holds its seats; the old total is only a fallback. */
 export function capacityOf(trip) {
   const fleet = trip?.fleet_route?.fleet;
+  const seats = Number(fleet?.seated_capacity);
+  if (Number.isFinite(seats) && seats > 0) return seats;
   const total = Number(fleet?.capacity);
-  if (Number.isFinite(total) && total > 0) return total;
-  const sum = Number(fleet?.seated_capacity ?? 0) + Number(fleet?.standing_capacity ?? 0);
-  return sum > 0 ? sum : 0;
+  return Number.isFinite(total) && total > 0 ? total : 0;
 }
 
 export function loadPct(trip) {
   const capacity = capacityOf(trip);
-  return capacity > 0 ? Math.round((ticketsSold(trip) / capacity) * 100) : null;
+  return capacity > 0 ? Math.round((seatsTaken(trip) / capacity) * 100) : null;
 }
 
 /** The 24-hour "HH:mm" a trip leaves at, for sorting and grouping only ('--:--' when unknown). */
@@ -300,7 +310,7 @@ export function todayByRoute(trips = []) {
     const routeId = routeIdOf(trip);
     if (!routeId) continue;
     const route = trip?.fleet_route?.route || {};
-    const row = rows.get(routeId) ?? { routeId, name: routeNameOf(trip), origin: route.origin || null, destination: route.destination || null, trips: 0, delayed: 0, live: 0 };
+    const row = rows.get(routeId) ?? { routeId, name: routeNameOf(trip), origin: route.origin || null, destination: route.destination || null, color: route.color || null, trips: 0, delayed: 0, live: 0 };
     row.trips += 1;
     if (statusOf(trip) === 'delayed') row.delayed += 1;
     if (LIVE_STATUSES.includes(statusOf(trip))) row.live += 1;
@@ -324,7 +334,7 @@ export function busesForMap(trips = [], locations = [], nowMs = Date.now()) {
       const gps = gpsStatus(location, nowMs);
       const state = gps.state === 'off_route' ? 'off_route' : statusOf(trip) === 'delayed' ? 'delayed' : 'in_service';
       return {
-        tripId: Number(trip.trip_id), fleetId: fleetIdOf(trip), routeId: routeIdOf(trip), direction: trip?.leg_direction === 'reverse' ? 'reverse' : 'outbound',
+        tripId: Number(trip.trip_id), fleetId: fleetIdOf(trip), routeId: routeIdOf(trip), routeColor: trip?.fleet_route?.route?.color || null, direction: trip?.leg_direction === 'reverse' ? 'reverse' : 'outbound',
         latitude: lat, longitude: lng, heading: Number.isFinite(Number(location.heading)) ? Number(location.heading) : null,
         state, label: `${routeNameOf(trip)} - ${plateOf(trip)} - ${departureLabel(trip)}`,
       };

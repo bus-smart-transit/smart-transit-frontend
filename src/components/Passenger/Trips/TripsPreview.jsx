@@ -15,6 +15,7 @@ import { formatManilaDate } from '../../../utils/dates'
  * `live` = { date, fromCode, toCode, fromName, toName } (the card as it is now);
  * `search` = the same shape, frozen at the moment Search was pressed, or null.
  */
+// 2026-12-03 (user): the Bus company search is on the All Available Trips page only, not on the home page.
 export default function TripsPreview({ today, previewLimit, live, search, onBook, area = null, onClearArea = null }) {
   const view = search || live
   const listed = Boolean(search) || !live.date || live.date === today

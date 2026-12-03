@@ -13,21 +13,22 @@ import OperatorService from '../../api/StaffService/OperatorService'
 import useDateDrivers from '../../api/hooks/Staff/useDateDrivers'
 import { getBookingWindow } from '../../services/bookingService'
 import { bookingWindowWarning } from '../../utils/bookingQuery'
-import { parseAppDate, getBusinessToday, debugLogBusinessTime } from '../../utils/dates'
+import { getBusinessToday } from '../../utils/dates'
 import { useOperatorDashboardData, useNotificationBell, useTripRequests, useTripsTab } from '../../api/hooks/Staff/useOperatorDashboard'
 import useOperatorAlerts from '../../api/hooks/Staff/useOperatorAlerts'
-import OperatorAlerts from './Operator/OperatorAlerts'
-import RunInfoChips from '../ui/RunInfoChips'
+import { AlertSoundToggle, CrewAlertList, CrewAlertModal } from './Operator/OperatorAlerts'
+import { showToast } from '../../utils/toastStore'
+import { alertBusText } from '../../utils/crewAlerts'
 import { CancelTripModal } from './TripCancellationsPanel'
 import LegTimeSuggestion from './LegTimeSuggestion'
-import { addLeg, removeLastLeg } from '../../utils/legPlanning'
+import { addRoundTrip, evenLegs, fillLaterLegs, isFullTime, legDirectionLabel, removeRoundTrip } from '../../utils/legPlanning'
+import useAutoLegTimes from '../../api/hooks/Staff/useAutoLegTimes'
 import ScheduleRangePreview from './Schedule/ScheduleRangePreview'
 import CrewShiftTimes from './Operator/CrewShiftTimes'
 import { isRangeSchedule, rangeDayCount } from '../../utils/scheduleRange'
 import { crewOptionLabel, isPickable, needsCrew, sortForPicker } from '../../utils/crewPicker'
-import AssignCrewModal from './Operator/AssignCrewModal'
+import InfoTip from '../ui/InfoTip'
 import { CompanyAdminContext } from './Operator/companyAdmin'
-import TripFocusNotice from './TripFocusNotice'
 import { roleLabel } from '../../utils/staffForm'
 import ProfilePage from '../Account/ProfilePage'
 import SchedulePage from './Schedule/SchedulePage'
@@ -39,11 +40,12 @@ import useTextMessages from '../../api/hooks/useTextMessages'
 import { OPERATOR_ROLE, navForRole, viewsForRole } from '../../utils/operatorNav'
 import {
   LayoutDashboard, Bus, MapPin, PieChart, Users, Settings, Wallet, CalendarDays,
-  Eye, RefreshCw,
+  Eye,
   X, Loader2, AlertTriangle, Bell,
 } from 'lucide-react'
 import { SkeletonList, SkeletonPage } from '../ui/Skeleton'
-import { clock12 } from '../../utils/clock';
+import useBusAvailability from '../../api/hooks/Staff/useBusAvailability'
+import { availabilityTime, busOptionLabel, sortBusesForPicker } from '../../utils/busPicker'
 const fmt = (v) => {
   if (v == null) return '-'
   const n = Number(v)
@@ -54,15 +56,6 @@ const fmtDate = (v) => {
   const d = new Date(String(v).includes('T') ? v : v + 'T00:00')
   if (Number.isNaN(d.getTime())) return v
   return d.toLocaleDateString('en-PH', { year: 'numeric', month: 'short', day: 'numeric' })
-}
-const STATUS_CHIP = {
-  scheduled:     'bg-slate-100 text-slate-700',
-  delayed:       'bg-rose-100 text-rose-700',
-  boarding:      'bg-blue-100 text-blue-700',
-  departed:      'bg-amber-100 text-amber-700',
-  'in-progress': 'bg-amber-100 text-amber-700',
-  completed:     'bg-emerald-100 text-emerald-700',
-  cancelled:     'bg-red-100 text-red-700',
 }
 
 const NAV_ICONS = {
@@ -91,7 +84,9 @@ function Modal({ title, onClose, children, wide = false }) {
 const OPERATOR_NOTIFICATION_FIELDS = { id: (n) => n.id, text: (n) => n.message }
 
 // 2026-10-27: in the sidebar beside the profile (dark background), so its button is styled for it.
-function NotificationBell() {
+// 2026-11-24 (user): the crew alerts live here too (an open one counts on the bell and opens in its pop-up), and a
+// notification that arrives while the page is open shows as a toast.
+function NotificationBell({ crewAlerts = null, onOpenAlert = () => {} }) {
   const {
     open, setOpen,
     notifications,
@@ -100,7 +95,13 @@ function NotificationBell() {
     handleMarkRead,
     handleMarkGroupRead,
     handleMarkAllRead,
-  } = useNotificationBell()
+  } = useNotificationBell({
+    onNew: (arrived) => arrived.slice(-3).forEach((n) => {
+      showToast({ key: `op-notification-${n.id}`, title: 'New notification', body: n.message || '', actionLabel: 'Open', onAction: () => setOpen(true) })
+    }),
+  })
+  const openAlerts = crewAlerts?.open?.length ?? 0
+  const badge = unreadCount + openAlerts
 
   return (
     <>
@@ -108,18 +109,25 @@ function NotificationBell() {
         type="button"
         onClick={() => setOpen(true)}
         className="relative flex h-9 w-9 items-center justify-center rounded-full border border-white/20 bg-white/10 text-slate-200 transition hover:bg-white/20 hover:text-white"
-        aria-label={unreadCount > 0 ? `Notifications, ${unreadCount} unread` : 'Notifications'}
+        aria-label={openAlerts > 0 ? `Notifications, ${openAlerts} open crew alert${openAlerts === 1 ? '' : 's'}` : unreadCount > 0 ? `Notifications, ${unreadCount} unread` : 'Notifications'}
+        data-testid="operator-bell"
       >
         <Bell className="h-4.5 w-4.5" />
-        {unreadCount > 0 && (
-          <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-red-500 px-1 text-xs font-bold text-white">
-            {unreadCount > 9 ? '9+' : unreadCount}
+        {badge > 0 && (
+          <span className={`absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full px-1 text-xs font-bold text-white ${openAlerts > 0 ? 'animate-pulse bg-rose-600' : 'bg-red-500'}`}>
+            {badge > 9 ? '9+' : badge}
           </span>
         )}
       </button>
 
       {open && (
         <Modal title="Notifications" onClose={() => setOpen(false)}>
+          {crewAlerts && (
+            <div className="mb-4 space-y-2 border-b border-slate-100 pb-4">
+              <CrewAlertList alerts={crewAlerts} onOpen={(alertId) => { setOpen(false); onOpenAlert(alertId) }} />
+              <AlertSoundToggle alerts={crewAlerts} />
+            </div>
+          )}
           <div className="mb-3 flex items-center justify-between">
             <span className="text-xs text-slate-500">{unreadCount} unread</span>
             <button type="button" onClick={handleMarkAllRead} className="text-xs font-semibold text-teal-600 hover:underline" disabled={unreadCount === 0}>
@@ -148,15 +156,18 @@ function NotificationBell() {
 
 // 2026-10-28: the label is linked to its input (htmlFor/id), so screen readers announce it and it can be found by name.
 // A single custom child (a select) gets the same id unless it already has one.
-function Field({ label, type = 'text', value, onChange, required, placeholder, hint, children }) {
+function Field({ label, type = 'text', value, onChange, required, placeholder, hint, info = '', min, children }) {
   const autoId = useId()
   const single = isValidElement(children) ? children : null
   const fieldId = single?.props?.id ?? autoId
   return (
     <div>
-      <label htmlFor={children && !single ? undefined : fieldId} className="mb-1 block text-sm font-medium text-slate-700">{label}{required && <span className="text-red-500 ml-1">*</span>}</label>
+      <div className="mb-1 flex items-center gap-1">
+        <label htmlFor={children && !single ? undefined : fieldId} className="block text-sm font-medium text-slate-700">{label}{required && <span className="text-red-500 ml-1">*</span>}</label>
+        {info && <InfoTip label={`About ${String(label).toLowerCase()}`} text={info} />}
+      </div>
       {single ? cloneElement(single, { id: fieldId }) : children ?? (
-        <input id={fieldId} type={type} value={value} onChange={onChange} required={required} placeholder={placeholder}
+        <input id={fieldId} type={type} value={value} onChange={onChange} required={required} placeholder={placeholder} min={min}
           className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 outline-none focus:ring-2 focus:ring-teal-500" />
       )}
       {hint && <p role="status" className="mt-1 text-xs text-amber-700">{hint}</p>}
@@ -206,12 +217,13 @@ function TripRequestsPanel({ onDecided, showEmpty = false }) {
 // Batch 30: the create form behind the one "+ Schedule" button of the Schedule page (it was inside the Trips view). It
 // is the same form and the same handler (useTripsTab); only its place changed, so it opens from any Schedule view.
 function ScheduleServiceModal({ state, drivers, conductors }) {
-  const { showModal, form, setForm, saving, msg, fleetRoutes, handleSchedule, rangePreview, rangeResult, confirmRange, closeScheduleModal } = state
-  const multiLeg = form.trip_type === 'round_trip'
+  const { showModal, form, setForm, saving, msg, scheduleRoutes, handleSchedule, rangePreview, rangeResult, confirmRange, closeScheduleModal } = state
   const rangeMode = isRangeSchedule(form)
   const rangeDays = rangeDayCount(form.trip_date, form.to_date)
+  const today = getBusinessToday()
   const [bookingWindow, setBookingWindow] = useState(null)
-  const { drivers: dateDrivers, loading: loadingDateDrivers, error: dateDriversError } = useDateDrivers(showModal && form.trip_date ? form.trip_date : '', drivers)
+  const { drivers: dateDrivers, conductors: dateConductors, loading: loadingDateDrivers, error: dateDriversError } = useDateDrivers(showModal && form.trip_date ? form.trip_date : '', drivers, conductors)
+  const planLegs = useAutoLegTimes()
   useEffect(() => {
     if (!showModal) return undefined
     let cancelled = false
@@ -219,23 +231,60 @@ function ScheduleServiceModal({ state, drivers, conductors }) {
     return () => { cancelled = true }
   }, [showModal])
 
+  // 2026-11-21 (user, Dynamic Route Scheduling): the bus is chosen with the route, from the buses free at that time.
+  const busCheck = useBusAvailability({
+    routeId: showModal ? form.route_id : '',
+    date: form.trip_date,
+    time: availabilityTime(form),
+    serviceType: form.service_type,
+  })
+  useEffect(() => {
+    if (form.fleet_id && busCheck.ready && !busCheck.loading && !busCheck.buses.some((bus) => String(bus.fleet_id) === String(form.fleet_id) && bus.available)) {
+      setForm((previous) => ({ ...previous, fleet_id: '' }))
+    }
+  }, [busCheck, form.fleet_id, setForm])
+
   useEffect(() => {
     if (form.driver_id && !dateDrivers.some((driver) => String(getStaffCompanyUserId(driver)) === String(form.driver_id) && !driver.busy_reason)) {
       setForm((previous) => ({ ...previous, driver_id: '' }))
     }
   }, [dateDrivers, form.driver_id, setForm])
+  useEffect(() => {
+    if (form.conductor_id && !dateConductors.some((person) => String(getStaffCompanyUserId(person)) === String(form.conductor_id) && !person.busy_reason)) {
+      setForm((previous) => ({ ...previous, conductor_id: '' }))
+    }
+  }, [dateConductors, form.conductor_id, setForm])
 
   const defaultLegTimesByBlock = {
     morning: ['06:00', '08:30', '11:00', '13:30'],
     afternoon: ['12:00', '14:30', '17:00', '19:30'],
   }
 
+  const legsOf = (values) => (Array.isArray(values.leg_departure_times) ? values.leg_departure_times : defaultLegTimesByBlock[values.block_type] || defaultLegTimesByBlock.morning)
+
+  // 2026-11-29 (user): the legs after a changed one fill in by themselves from the route's travel time and the
+  // turnaround, rounded up to the half hour (7:00 -> 8:30 on a one-hour route). Every time can still be changed.
+  const refillAfter = async (fromIndex, times, changes = {}) => {
+    const values = { ...form, ...changes }
+    if (!values.route_id || !values.trip_date || !isFullTime(times[fromIndex]) || fromIndex >= times.length - 1) return
+    const legs = await planLegs({ routeId: values.route_id, date: values.trip_date, serviceType: values.service_type, fromIndex, time: times[fromIndex], count: times.length - fromIndex })
+    if (!legs) return
+    setForm((prev) => {
+      const current = legsOf(prev)
+      return current[fromIndex] === times[fromIndex] ? { ...prev, leg_departure_times: fillLaterLegs(current, fromIndex, legs) } : prev
+    })
+  }
+
   const updateLegTime = (index, value) => {
-    setForm((prev) => ({
-      ...prev,
-      leg_departure_times: (Array.isArray(prev.leg_departure_times) ? prev.leg_departure_times : defaultLegTimesByBlock[prev.block_type] || defaultLegTimesByBlock.morning)
-        .map((time, i) => (i === index ? value : time)),
-    }))
+    const times = legsOf(form).map((time, i) => (i === index ? value : time))
+    setForm((prev) => ({ ...prev, leg_departure_times: legsOf(prev).map((time, i) => (i === index ? value : time)) }))
+    void refillAfter(index, times)
+  }
+
+  // A change to what the travel time depends on (route, day, service) times the legs again from the first.
+  const changeAndRetime = (changes) => {
+    setForm((prev) => ({ ...prev, ...changes }))
+    void refillAfter(0, legsOf({ ...form, ...changes }), changes)
   }
 
   if (!showModal) return null
@@ -248,140 +297,158 @@ function ScheduleServiceModal({ state, drivers, conductors }) {
     )
   }
 
-  return (    <Modal title="Schedule Service" onClose={closeScheduleModal} wide>
-      {/* Batch 60 item 4 (user, 2026-11-11): two columns on a PC: the service on the left, the crew on the right. */}
-      <form className="grid gap-x-6 gap-y-4 lg:grid-cols-2" onSubmit={handleSchedule}>
-        <div className="min-w-0 space-y-4">
-        <Field label="Fleet Route" required>
-          <select value={form.fleet_route_id} onChange={e => setForm(p => ({...p, fleet_route_id: e.target.value}))} required className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 outline-none focus:ring-2 focus:ring-teal-500">
-            <option value="">Select a fleet route...</option>
-            {fleetRoutes.map(fr => (
-              <option key={fr.fleet_route_id} value={fr.fleet_route_id}>{fr.fleet?.plate_number} - {fr.route?.route_name}</option>
-            ))}
-          </select>
-        </Field>
-        {multiLeg ? (
-          <div className="grid grid-cols-2 gap-2">
-            {/* Phase B (§4.13): the same block on every day From..To; a To date equal to From (or empty) is one day. */}
-            <Field label="From" type="date" value={form.trip_date} onChange={e => setForm(p => ({...p, trip_date: e.target.value}))} required hint={bookingWindowWarning(form.trip_date, bookingWindow)} />
-            <Field label="To (optional)">
-              <input
-                type="date"
-                aria-label="To"
-                value={form.to_date || ''}
-                min={form.trip_date || undefined}
-                onChange={e => setForm(p => ({ ...p, to_date: e.target.value }))}
-                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 outline-none focus:ring-2 focus:ring-teal-500"
-              />
-              {rangeDays > 1 && <p className="mt-1 text-xs text-slate-500">{rangeDays} days. You will see each day before anything is saved.</p>}
-            </Field>
-          </div>
-        ) : (
-          <Field label="Trip Date" type="date" value={form.trip_date} onChange={e => setForm(p => ({...p, trip_date: e.target.value}))} required hint={bookingWindowWarning(form.trip_date, bookingWindow)} />
-        )}
-        <Field label="Schedule" required>
-          <select value={form.trip_type} onChange={e => setForm(p => ({ ...p, trip_type: e.target.value }))} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 outline-none focus:ring-2 focus:ring-teal-500">
-            <option value="one_way">Single Departure</option>
-            <option value="round_trip">Multi-Leg Schedule</option>
-          </select>
-        </Field>
-        <Field label="Service Type" required>
-          <select value={form.service_type || 'regular'} onChange={e => setForm(p => ({ ...p, service_type: e.target.value }))} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 outline-none focus:ring-2 focus:ring-teal-500" data-testid="service-type-select">
-            <option value="regular">Regular (stops at every stop)</option>
-            <option value="express">Express (limited stops, no fare yet)</option>
-          </select>
-        </Field>
+  // 2026-11-21 (user, Dynamic Route Scheduling): every schedule is a multi-leg block that goes out and comes back.
+  const legTimes = Array.isArray(form.leg_departure_times) ? form.leg_departure_times : defaultLegTimesByBlock[form.block_type] || defaultLegTimesByBlock.morning
+  const chosenRoute = (scheduleRoutes || []).find((route) => String(route.route_id) === String(form.route_id)) || null
+  const ends = chosenRoute ? [chosenRoute.origin || 'First stop', chosenRoute.destination || 'Last stop'] : null
+  const nonStop = form.service_type === 'express'
+  const fieldClass = 'w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 outline-none focus:ring-2 focus:ring-teal-500'
 
-        {form.trip_type === 'one_way' ? (
-          <>
-            <Field label="Departure Time" type="time" value={form.departure_time} onChange={e => setForm(p => ({...p, departure_time: e.target.value}))} required />
-            <Field label="Notes (optional)" value={form.notes} onChange={e => setForm(p => ({...p, notes: e.target.value}))} placeholder="Any notes..." />
-          </>
-        ) : (
-          <>
+  return (    <Modal title="Schedule Service" onClose={closeScheduleModal} wide>
+      <form className="space-y-5" onSubmit={handleSchedule}>
+        <fieldset>
+          <legend className="text-xs font-semibold text-slate-600">Service type</legend>
+          <div className="mt-2 flex flex-wrap gap-3" data-testid="service-type">
+            {[['regular', 'Regular', 'Stops at every stop'], ['express', 'Non-stop', 'First and last stop only']].map(([value, label, hint]) => (
+              <label key={value} className={`flex min-w-48 flex-1 cursor-pointer items-start gap-2 rounded-xl border px-3 py-2.5 text-sm ${form.service_type === value ? 'border-teal-500 bg-teal-50' : 'border-slate-200 bg-white hover:bg-slate-50'}`}>
+                <input type="radio" name="service_type" value={value} checked={(form.service_type || 'regular') === value} onChange={() => changeAndRetime({ service_type: value })} className="mt-0.5 accent-teal-600" />
+                <span><span className="block font-semibold text-slate-900">{label}</span><span className="block text-xs text-slate-500">{hint}</span></span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
+
+        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+          <Field label="Route" required info="Every schedule runs out and back on this route, so it starts and ends at the first stop.">
+            <select aria-label="Route" value={form.route_id} onChange={e => changeAndRetime({ route_id: e.target.value })} required className={fieldClass} data-testid="schedule-route">
+              <option value="">Select a route...</option>
+              {(scheduleRoutes || []).map(route => (
+                <option key={route.route_id} value={route.route_id}>{route.route_name}</option>
+              ))}
+            </select>
+            {ends && (
+              <p className="mt-1 text-xs text-slate-600" data-testid="schedule-route-ends">
+                <span className="font-semibold text-slate-800">{ends[0]} &rarr; {ends[1]}</span>{nonStop ? ' · No stops in between' : ''}
+              </p>
+            )}
+          </Field>
+          {/* Phase B (§4.13): the same block on every day From..To; a To date equal to From (or empty) is one day. */}
+          {/* 2026-11-24 (user): past days cannot be picked (the server refuses them too). */}
+          <Field label="From" type="date" value={form.trip_date} min={today} onChange={e => changeAndRetime({ trip_date: e.target.value })} required hint={form.trip_date && form.trip_date < today ? 'The date cannot be in the past.' : bookingWindowWarning(form.trip_date, bookingWindow)} />
+          <Field label="To (optional)">
+            <input
+              type="date"
+              aria-label="To"
+              value={form.to_date || ''}
+              min={form.trip_date && form.trip_date > today ? form.trip_date : today}
+              onChange={e => setForm(p => ({ ...p, to_date: e.target.value }))}
+              className={fieldClass}
+            />
+            {rangeDays > 1 && <p className="mt-1 text-xs text-slate-500">{rangeDays} days. You will see each day before anything is saved.</p>}
+          </Field>
+          <Field label="Bus" required info="Only a bus that is inside its operating hours, free at the first trip's time and has a fare for this service can be chosen. The others are listed with the reason.">
+            <select aria-label="Bus" value={form.fleet_id} onChange={e => setForm(p => ({ ...p, fleet_id: e.target.value }))} required disabled={!busCheck.ready || busCheck.loading} className={`${fieldClass} disabled:opacity-60`} data-testid="schedule-bus">
+              <option value="">{busCheck.ready ? (busCheck.loading ? 'Checking which buses are free...' : 'Select a bus...') : 'Choose the route and date first'}</option>
+              {sortBusesForPicker(busCheck.buses).map(bus => (
+                <option key={bus.fleet_id} value={bus.fleet_id} disabled={!bus.available}>{busOptionLabel(bus)}</option>
+              ))}
+            </select>
+            {busCheck.ready && !busCheck.loading && !busCheck.error && busCheck.buses.length > 0 && !busCheck.buses.some((bus) => bus.available) && (
+              <p role="alert" className="mt-1 text-xs text-rose-700" data-testid="schedule-no-bus">No bus is free for this route at the first leg&apos;s time. Try another time.</p>
+            )}
+            {busCheck.error && <p role="alert" className="mt-1 text-xs text-rose-700">{busCheck.error}</p>}
+          </Field>
+        </div>
+
+        <div className="grid gap-x-6 gap-y-4 lg:grid-cols-2">
+          <div className="min-w-0 space-y-4">
             <Field label="Shift" required>
               <select
                 value={form.block_type}
-                onChange={e => setForm(p => ({
-                  ...p,
+                onChange={e => changeAndRetime({
                   block_type: e.target.value,
                   leg_departure_times: defaultLegTimesByBlock[e.target.value] || defaultLegTimesByBlock.morning,
-                }))}
-                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 outline-none focus:ring-2 focus:ring-teal-500"
+                })}
+                className={fieldClass}
               >
                 <option value="morning">Morning shift</option>
                 <option value="afternoon">Afternoon shift</option>
               </select>
             </Field>
-            <div className="grid grid-cols-2 gap-2">
-              {(Array.isArray(form.leg_departure_times) ? form.leg_departure_times : defaultLegTimesByBlock[form.block_type] || defaultLegTimesByBlock.morning).map((time, index) => (
+            <div className="grid grid-cols-2 gap-2" data-testid="schedule-legs">
+              {legTimes.map((time, index) => (
                 <Field
                   key={`leg-time-${index}`}
-                  label={`Leg ${index + 1} Departure`}
+                  label={`Leg ${index + 1} · ${legDirectionLabel(index)}`}
                   type="time"
                   value={time}
                   onChange={(e) => updateLegTime(index, e.target.value)}
                   required
+                  hint={ends ? (index % 2 === 0 ? `${ends[0]} → ${ends[1]}` : `${ends[1]} → ${ends[0]}`) : undefined}
                 />
               ))}
             </div>
-            {/* 2026-10-27 (§4.2): no fixed number of legs; Suggest times works out how many fit. */}
+            <p className="text-xs text-slate-500" data-testid="legs-auto-note">Change a leg and the legs after it fill in by themselves from the route&apos;s travel time and the turnaround, on the half hour. You can still change any time.</p>
+            {/* 2026-11-21 (user): legs come in pairs, out and back, so the bus ends where it started. */}
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                onClick={() => setForm((prev) => ({ ...prev, leg_departure_times: addLeg(Array.isArray(prev.leg_departure_times) ? prev.leg_departure_times : defaultLegTimesByBlock[prev.block_type] || defaultLegTimesByBlock.morning) }))}
+                onClick={() => {
+                  const before = legsOf(form)
+                  const times = addRoundTrip(before)
+                  setForm((prev) => ({ ...prev, leg_departure_times: addRoundTrip(legsOf(prev)) }))
+                  void refillAfter(before.length - 1, times)
+                }}
                 className="rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 ring-1 ring-inset ring-slate-300 hover:bg-slate-100"
               >
-                Add a leg
+                Add a round trip
               </button>
               <button
                 type="button"
-                onClick={() => setForm((prev) => ({ ...prev, leg_departure_times: removeLastLeg(Array.isArray(prev.leg_departure_times) ? prev.leg_departure_times : defaultLegTimesByBlock[prev.block_type] || defaultLegTimesByBlock.morning) }))}
-                className="rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 ring-1 ring-inset ring-slate-300 hover:bg-slate-100"
+                disabled={legTimes.length <= 2}
+                onClick={() => setForm((prev) => ({ ...prev, leg_departure_times: removeRoundTrip(Array.isArray(prev.leg_departure_times) ? prev.leg_departure_times : defaultLegTimesByBlock[prev.block_type] || defaultLegTimesByBlock.morning) }))}
+                className="rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 ring-1 ring-inset ring-slate-300 hover:bg-slate-100 disabled:opacity-50"
               >
-                Remove the last leg
+                Remove the last round trip
               </button>
             </div>
             <LegTimeSuggestion
-              fleetRouteId={form.fleet_route_id}
+              routeId={form.route_id}
               date={form.trip_date}
-              firstTime={(Array.isArray(form.leg_departure_times) ? form.leg_departure_times : defaultLegTimesByBlock[form.block_type] || defaultLegTimesByBlock.morning)[0]}
+              firstTime={legTimes[0]}
               serviceType={form.service_type || 'regular'}
-              onApply={(times) => setForm((prev) => ({ ...prev, leg_departure_times: times }))}
+              onApply={(times) => setForm((prev) => ({ ...prev, leg_departure_times: evenLegs(times) }))}
             />
-          </>
-        )}
+          </div>
+          <div className="min-w-0 space-y-4">
+            {/* 2026-11-23 (advisor): the crew may be chosen now or assigned later (schedules are made a month ahead,
+                crews by the day). Not available crew are listed but cannot be picked. */}
+            <Field label="Driver" info="Choose the crew now, or leave it for later and use Assign crew on the schedule. A trip cannot start boarding until it has both.">
+              <select aria-label="Driver" value={form.driver_id} onChange={e => setForm(p => ({ ...p, driver_id: e.target.value }))} disabled={loadingDateDrivers || Boolean(dateDriversError)} className={`${fieldClass} disabled:opacity-60`}>
+                <option value="">Assign later</option>
+                {sortForPicker(dateDrivers).map(d => (
+                  <option key={getStaffCompanyUserId(d)} value={getStaffCompanyUserId(d)} disabled={!isPickable(d)}>
+                    {crewOptionLabel(d)}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            {loadingDateDrivers && <p role="status" className="text-xs text-slate-500">Checking driver availability...</p>}
+            {dateDriversError && <p role="alert" className="text-xs text-rose-700">{dateDriversError}</p>}
+            <Field label="Chauffeur">
+              <select aria-label="Chauffeur" value={form.conductor_id} onChange={e => setForm(p => ({ ...p, conductor_id: e.target.value }))} disabled={loadingDateDrivers || Boolean(dateDriversError)} className={`${fieldClass} disabled:opacity-60`}>
+                <option value="">Assign later</option>
+                {sortForPicker(dateConductors).map(c => (
+                  <option key={getStaffCompanyUserId(c)} value={getStaffCompanyUserId(c)} disabled={!isPickable(c)}>
+                    {crewOptionLabel(c)}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          </div>
         </div>
-        <div className="min-w-0 space-y-4">
-        {/* Batch 46: a single trip may be scheduled before its crew is chosen; a shift block still needs both. Not
-            Available crew are listed but cannot be picked. */}
-        <Field label={multiLeg ? 'Driver' : 'Driver (or choose later)'} required={multiLeg}>
-          <select aria-label="Driver" value={form.driver_id} onChange={e => setForm(p => ({ ...p, driver_id: e.target.value }))} required={multiLeg} disabled={loadingDateDrivers || Boolean(dateDriversError)} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 outline-none focus:ring-2 focus:ring-teal-500 disabled:opacity-60">
-            <option value="">{multiLeg ? 'Select a driver...' : 'Choose later'}</option>
-            {sortForPicker(dateDrivers).map(d => (
-              <option key={getStaffCompanyUserId(d)} value={getStaffCompanyUserId(d)} disabled={!isPickable(d)}>
-                {crewOptionLabel(d)}
-              </option>
-            ))}
-          </select>
-        </Field>
-        {loadingDateDrivers && <p role="status" className="text-xs text-slate-500">Checking driver availability...</p>}
-        {dateDriversError && <p role="alert" className="text-xs text-rose-700">{dateDriversError}</p>}
-        <Field label={multiLeg ? 'Chauffeur' : 'Chauffeur (or choose later)'} required={multiLeg}>
-          <select aria-label="Chauffeur" value={form.conductor_id} onChange={e => setForm(p => ({ ...p, conductor_id: e.target.value }))} required={multiLeg} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 outline-none focus:ring-2 focus:ring-teal-500">
-            <option value="">{multiLeg ? 'Select a chauffeur...' : 'Choose later'}</option>
-            {sortForPicker(conductors).map(c => (
-              <option key={getStaffCompanyUserId(c)} value={getStaffCompanyUserId(c)} disabled={!isPickable(c)}>
-                {crewOptionLabel(c)}
-              </option>
-            ))}
-          </select>
-        </Field>
-        {!multiLeg && (!form.driver_id || !form.conductor_id) && (
-          <p role="status" className="text-xs text-amber-700">Without both a Driver and a Chauffeur the trip shows "Crew needed" and cannot start boarding.</p>
-        )}
-        </div>
-        <div className="space-y-4 lg:col-span-2">
+
+        <div className="space-y-4">
         {msg && <p className="text-sm text-red-600">{msg}</p>}
         {rangeMode && <ScheduleRangePreview preview={rangePreview} saving={saving} onConfirm={confirmRange} />}
         <div className="flex justify-end gap-2 pt-2">
@@ -395,247 +462,46 @@ function ScheduleServiceModal({ state, drivers, conductors }) {
     </Modal>
   )
 }
-function TripsTab({ drivers, conductors, onRefresh, tripsState, focusTripId = null, onDismissFocus = () => {} }) {
+// 2026-11-27 (user): the Trips view is gone; Schedule > Blocks is where the crew is assigned and each trip is run.
+// A trip whose date has passed without ever being closed out (completed or cancelled). Not a status; only a flag.
+function isOverdueUnclosed(trip) {
+  const tripDateStr = String(trip?.trip_date || '').match(/^(\d{4}-\d{2}-\d{2})/)?.[1]
+  if (!tripDateStr) return false
+  return tripDateStr < getBusinessToday() && !['completed', 'cancelled'].includes(trip?.status)
+}
+
+const LEG_BTN = 'rounded px-2 py-1 text-xs font-semibold disabled:opacity-50'
+
+/** The buttons of one trip of a block (Board, Depart, Complete, Cancel, Details), shown in the block's pop-up. */
+function TripLegActions({ trip, tripsState, onCancel }) {
+  const { actionInFlight, handleAction, setConfirmComplete, setSelectedTrip } = tripsState
+  const busy = actionInFlight === trip.trip_id
+  const spinner = <Loader2 className="h-3 w-3 animate-spin" />
+  return (
+    <div className="flex flex-wrap gap-1" data-testid="trip-leg-actions">
+      {['scheduled', 'delayed'].includes(trip.status) && !needsCrew(trip) && <button type="button" onClick={() => handleAction(trip.trip_id, 'boarding')} disabled={busy} className={`${LEG_BTN} bg-blue-100 text-blue-700 hover:bg-blue-200`}>{busy ? spinner : 'Board'}</button>}
+      {trip.status === 'boarding' && <button type="button" onClick={() => handleAction(trip.trip_id, 'depart')} disabled={busy} className={`${LEG_BTN} bg-amber-100 text-amber-700 hover:bg-amber-200`}>{busy ? spinner : 'Depart'}</button>}
+      {['departed', 'in-progress'].includes(trip.status) && <button type="button" onClick={() => setConfirmComplete(trip)} disabled={busy} className={`${LEG_BTN} bg-emerald-100 text-emerald-700 hover:bg-emerald-200`}>Complete</button>}
+      {['scheduled', 'delayed', 'boarding', 'departed', 'in-progress'].includes(trip.status) && <button type="button" onClick={() => onCancel(trip)} className={`${LEG_BTN} bg-red-50 text-red-700 hover:bg-red-100`}>Cancel</button>}
+      {isOverdueUnclosed(trip) && <button type="button" onClick={() => setSelectedTrip(trip)} className={`${LEG_BTN} bg-red-100 text-red-700 hover:bg-red-200`}>Update Status</button>}
+      <button type="button" onClick={() => setSelectedTrip(trip)} aria-label={`Trip #${trip.trip_id} details`} className={`${LEG_BTN} bg-slate-100 text-slate-600 hover:bg-slate-200`}><Eye className="h-3.5 w-3.5" /></button>
+    </div>
+  )
+}
+
+/** The trip dialogs (cancel, complete, details), rendered once on the Schedule page. */
+function TripDialogs({ tripsState, cancelTarget, onCloseCancel, onCancelled }) {
   const {
     selectedTrip, setSelectedTrip,
-    tripFilter, setTripFilter,
-    gpsHistory,
-    gpsLoading,
-    gpsMessage,
-    assignModal, setAssignModal,
+    gpsHistory, gpsLoading, gpsMessage,
     confirmComplete, setConfirmComplete,
-    statusOverrideSaving,
-    statusOverrideMsg,
-    assignId, setAssignId,
-    saving,
-    actionInFlight,
-    msg, setMsg,
-    visibleTrips,
-    visibleTripsMeta,
-    loadingMoreTrips,
-    loadMoreTrips,
-    handleAssign,
-    assignCrew,
-    handleAction,
-    handleConfirmedComplete,
-    handleStatusOverride,
-    loadTripGpsHistory,
+    statusOverrideSaving, statusOverrideMsg,
+    handleConfirmedComplete, handleStatusOverride, loadTripGpsHistory,
   } = tripsState
-  const [cancelTarget, setCancelTarget] = useState(null)
-  const [cancelNotice, setCancelNotice] = useState('')
-  const { drivers: dateDrivers, loading: loadingDateDrivers, error: dateDriversError } = useDateDrivers(
-    ['driver', 'crew'].includes(assignModal?.type) ? String(assignModal.trip?.trip_date || '').slice(0, 10) : '',
-    drivers,
-  )
-
-  useEffect(() => {
-    if (assignModal?.type === 'driver' && assignId && !dateDrivers.some((driver) => String(getStaffCompanyUserId(driver)) === String(assignId) && !driver.busy_reason)) {
-      setAssignId('')
-    }
-  }, [assignId, assignModal?.type, dateDrivers, setAssignId])
-
-  const driverMap = new Map(drivers.map(d => [Number(getStaffCompanyUserId(d)), d]))
-  const conductorMap = new Map(conductors.map(c => [Number(getStaffCompanyUserId(c)), c]))
-
-  const sorted = [...visibleTrips]
-    .sort((a,b) => (parseAppDate(b.trip_date)?.getTime() ?? 0) - (parseAppDate(a.trip_date)?.getTime() ?? 0))
-
-  // S3: split into "Today's Trips" (today + any past/overdue trips still
-  // needing attention — the existing "Overdue" badge below already flags
-  // those) and "Upcoming Trips" (strictly future-dated), using the same
-  // Manila-anchored business-day helper relied on elsewhere in the app.
-  const todaysTrips = sorted.filter((t) => {
-    const tripDateStr = String(t?.trip_date || '').match(/^(\d{4}-\d{2}-\d{2})/)?.[1]
-    if (!tripDateStr) return true
-    return tripDateStr <= getBusinessToday()
-  })
-  const upcomingTrips = sorted.filter((t) => {
-    const tripDateStr = String(t?.trip_date || '').match(/^(\d{4}-\d{2}-\d{2})/)?.[1]
-    return Boolean(tripDateStr) && tripDateStr > getBusinessToday()
-  })
-
-  // S3: purely computed, non-persisted indicator — a trip whose scheduled
-  // date has passed without ever being closed out (completed or cancelled).
-  // Not a new status; just a visual flag layered on top of whatever status
-  // the trip is currently stuck in, so Operator/Admin can spot it without a
-  // manual search.
-  const todayStart = getBusinessToday()
-  debugLogBusinessTime('OperatorDashboard: overdue-trip flag check')
-  const isOverdueUnclosed = (trip) => {
-    const tripDateStr = String(trip?.trip_date || '').match(/^(\d{4}-\d{2}-\d{2})/)?.[1]
-    if (!tripDateStr) return false
-    return tripDateStr < todayStart && !['completed', 'cancelled'].includes(trip?.status)
-  }
-
-  // Batch 46: the trip opened from the calendar pop-up. TripFocusNotice scrolls to its row; the row is highlighted.
-  const focusedTrip = focusTripId ? visibleTrips.find((t) => Number(t.trip_id) === Number(focusTripId)) : null
-  const focusNotice = focusTripId
-    ? (focusedTrip
-      ? { state: 'shown', tone: 'info', title: `Trip #${focusTripId}`, message: `${focusedTrip.fleet_route?.route?.route_name || 'Route not provided'}, ${fmtDate(focusedTrip.trip_date)}. It is highlighted below.` }
-      : { state: 'missing', tone: 'warning', title: `Trip #${focusTripId}`, message: 'This trip is not in the loaded list yet. Choose "Load more trips" below, or Refresh.' })
-    : null
-
   return (
-    <div className="space-y-4">
-      <TripFocusNotice tripId={focusedTrip ? focusTripId : null} notice={focusNotice} onDismiss={onDismissFocus} />
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-500">Trips</h3>
-        <div className="flex flex-wrap items-center gap-2">
-          <label htmlFor="operator-trip-filter" className="text-xs font-semibold uppercase tracking-wide text-slate-500">Filter</label>
-          <select
-            id="operator-trip-filter"
-            value={tripFilter}
-            onChange={(event) => setTripFilter(event.target.value)}
-            className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700"
-          >
-            <option value="all">All</option>
-            <option value="scheduled">Scheduled / Active</option>
-            <option value="completed">Completed</option>
-          </select>
-          <button type="button" onClick={onRefresh} className="flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-600 hover:bg-slate-50">
-            <RefreshCw className="h-4 w-4" /> Refresh
-          </button>
-        </div>
-      </div>
-      {[
-        { key: 'today', title: "Today's Trips", list: todaysTrips },
-        { key: 'upcoming', title: 'Upcoming Trips', list: upcomingTrips },
-      ].map(({ key, title, list }) => (
-        <div key={key} className="staff-card staff-card-flush overflow-hidden">
-          <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
-            <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
-            <span className="text-xs font-medium text-slate-500">{list.length} trip{list.length === 1 ? '' : 's'}</span>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead className="bg-slate-50">
-                <tr className="border-b border-slate-200">
-                  {['ID','Date','Departure','Route','Fleet','Driver','Chauffeur','Status','Actions'].map(h => (
-                    <th key={h} className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-500 whitespace-nowrap">{h}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {list.length === 0
-                  ? <tr><td colSpan={9} className="px-5 py-8 text-center text-sm text-slate-400">No trips found.</td></tr>
-                  : list.map(t => {
-                    const driverRow = t.driver || driverMap.get(Number(t.driver_id))
-                    const conductorRow = t.conductor || conductorMap.get(Number(t.conductor_id))
-                    const driverName = driverRow ? getStaffFullName(driverRow) || (driverRow?.user?.email || driverRow?.email) : null
-                    const conductorName = conductorRow ? getStaffFullName(conductorRow) || (conductorRow?.user?.email || conductorRow?.email) : null
-                    return (
-                      <tr key={t.trip_id} id={`trip-row-${t.trip_id}`} data-focused={Number(t.trip_id) === Number(focusTripId) ? 'true' : undefined} className={`border-b border-slate-100 hover:bg-slate-50 ${Number(t.trip_id) === Number(focusTripId) ? 'bg-teal-50 ring-2 ring-inset ring-teal-500' : ''}`}>
-                        <td className="px-4 py-3 font-mono text-xs text-slate-600">#{t.trip_id}</td>
-                        <td className="px-4 py-3 text-slate-700 whitespace-nowrap">{fmtDate(t.trip_date)}</td>
-                        <td className="px-4 py-3 text-slate-700 whitespace-nowrap">{clock12(t.departure_time || t.fleet_route?.start_time) || '--:--'}</td>
-                        <td className="px-4 py-3 text-slate-700 max-w-30 truncate">
-                          {t.fleet_route?.route?.route_name || '-'}
-                          {t.shift_block_id
-                            ? <span className="ml-1.5 rounded-full bg-indigo-100 px-1.5 py-0.5 text-xs font-semibold text-indigo-700" title="Auto-generated from a Shift Block">Block</span>
-                            : <span className="ml-1.5 rounded-full bg-slate-100 px-1.5 py-0.5 text-xs font-semibold text-slate-500" title="Manually created ad hoc/charter trip">Ad hoc</span>}
-                        </td>
-                        <td className="px-4 py-3 text-slate-700">{t.fleet_route?.fleet?.plate_number || '-'} <RunInfoChips runPattern={t.run_info?.run_pattern} service={t.run_info?.service} serviceType={t.service_type} showRunPattern /></td>
-                        <td className="px-4 py-3">
-                          {driverName ? <span className="text-slate-700">{driverName}</span>
-                            : <span className="text-xs text-slate-400">Not assigned</span>}
-                        </td>
-                        <td className="px-4 py-3">
-                          {conductorName ? <span className="text-slate-700">{conductorName}</span>
-                            : <span className="text-xs text-slate-400">Not assigned</span>}
-                        </td>
-                        <td className="px-4 py-3">
-                          <span className={`rounded-full px-2 py-0.5 text-xs font-semibold whitespace-nowrap ${STATUS_CHIP[t.status] ?? 'bg-slate-100 text-slate-600'}`}>{t.status}</span>
-                          {/* Batch 46: a trip waiting for its crew cannot start boarding. */}
-                          {needsCrew(t) && ['scheduled', 'delayed'].includes(t.status) && (
-                            <span className="ml-1.5 inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-800 whitespace-nowrap">Crew needed</span>
-                          )}
-                          {isOverdueUnclosed(t) && (
-                            <span
-                              className="ml-1.5 inline-flex items-center gap-1 rounded-full bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-700 whitespace-nowrap"
-                              title="Scheduled date has passed and this trip was never marked completed or cancelled."
-                            >
-                              <AlertTriangle className="h-3 w-3" /> Overdue
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-4 py-3">
-                          <div className="flex gap-1">
-                            {needsCrew(t) && ['scheduled', 'delayed'].includes(t.status) && (
-                              <button type="button" onClick={() => { setAssignModal({ trip: t, type: 'crew' }); setMsg('') }} className="rounded px-2 py-1 text-xs font-semibold bg-teal-600 text-white hover:bg-teal-700 whitespace-nowrap">Assign crew</button>
-                            )}
-                            {['scheduled', 'delayed'].includes(t.status) && !needsCrew(t) && <button type="button" onClick={() => handleAction(t.trip_id,'boarding')} disabled={actionInFlight === t.trip_id} className="rounded px-2 py-1 text-xs bg-blue-100 text-blue-700 hover:bg-blue-200 disabled:opacity-50">{actionInFlight === t.trip_id ? <Loader2 className="h-3 w-3 animate-spin" /> : 'Board'}</button>}
-                            {t.status === 'boarding'     && <button type="button" onClick={() => handleAction(t.trip_id,'depart')} disabled={actionInFlight === t.trip_id} className="rounded px-2 py-1 text-xs bg-amber-100 text-amber-700 hover:bg-amber-200 disabled:opacity-50">{actionInFlight === t.trip_id ? <Loader2 className="h-3 w-3 animate-spin" /> : 'Depart'}</button>}
-                            {['departed','in-progress'].includes(t.status) && <button type="button" onClick={() => handleAction(t.trip_id,'complete')} disabled={actionInFlight === t.trip_id} className="rounded px-2 py-1 text-xs bg-emerald-100 text-emerald-700 hover:bg-emerald-200 disabled:opacity-50">Complete</button>}
-                            {['scheduled', 'delayed', 'boarding', 'departed', 'in-progress'].includes(t.status) && <button type="button" onClick={() => setCancelTarget(t)} className="rounded px-2 py-1 text-xs bg-red-50 text-red-700 hover:bg-red-100">Cancel</button>}
-                            {isOverdueUnclosed(t) && <button type="button" onClick={() => setSelectedTrip(t)} className="rounded px-2 py-1 text-xs bg-red-100 text-red-700 hover:bg-red-200">Update Status</button>}
-                            <button type="button" onClick={() => setSelectedTrip(t)} className="rounded px-2 py-1 text-xs bg-slate-100 text-slate-600 hover:bg-slate-200"><Eye className="h-3.5 w-3.5" /></button>
-                          </div>
-                        </td>
-                      </tr>
-                    )
-                  })
-                }
-              </tbody>
-            </table>
-          </div>
-        </div>
-      ))}
-
-      {visibleTripsMeta.current_page < visibleTripsMeta.last_page && (
-        <div className="flex justify-center">
-          <button
-            type="button"
-            onClick={() => void loadMoreTrips()}
-            disabled={loadingMoreTrips}
-            className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
-          >
-            {loadingMoreTrips ? 'Loading...' : `Load more trips (${visibleTrips.length} of ${visibleTripsMeta.total})`}
-          </button>
-        </div>
-      )}
-
-
-      {cancelNotice && <p role="status" className="rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-700">{cancelNotice}</p>}
+    <>
       {cancelTarget && (
-        <CancelTripModal trip={cancelTarget} service={OperatorService} onClose={() => setCancelTarget(null)} onDone={(text) => { setCancelNotice(text); onRefresh() }} />
-      )}
-
-      {assignModal?.type === 'crew' && (
-        <AssignCrewModal
-          trip={assignModal.trip}
-          drivers={dateDrivers}
-          conductors={conductors}
-          loadingDrivers={loadingDateDrivers}
-          driversError={dateDriversError}
-          saving={saving}
-          msg={msg}
-          onClose={() => setAssignModal(null)}
-          onAssign={(ids) => assignCrew(assignModal.trip, ids)}
-        />
-      )}
-
-      {assignModal && assignModal.type !== 'crew' && (
-        <Modal title={`Assign ${assignModal.type === 'conductor' ? 'Chauffeur' : 'Driver'} to Trip #${assignModal.trip.trip_id}`} onClose={() => setAssignModal(null)}>
-          <form className="space-y-4" onSubmit={handleAssign}>
-            <Field label={`Select ${assignModal.type === 'conductor' ? 'Chauffeur' : 'Driver'}`} required>
-              <select value={assignId} onChange={e => setAssignId(e.target.value)} required disabled={assignModal.type === 'driver' && (loadingDateDrivers || Boolean(dateDriversError))} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 outline-none focus:ring-2 focus:ring-teal-500 disabled:opacity-60">
-                <option value="">Choose...</option>
-                {sortForPicker(assignModal.type === 'driver' ? dateDrivers : conductors).map(p => (
-                  <option key={getStaffCompanyUserId(p)} value={getStaffCompanyUserId(p)} disabled={!isPickable(p)}>{crewOptionLabel(p)}</option>
-                ))}
-              </select>
-            </Field>
-            {assignModal.type === 'driver' && loadingDateDrivers && <p role="status" className="text-xs text-slate-500">Checking driver availability...</p>}
-            {assignModal.type === 'driver' && dateDriversError && <p role="alert" className="text-xs text-rose-700">{dateDriversError}</p>}
-            {msg && <p className="text-sm text-red-600">{msg}</p>}
-            <div className="flex justify-end gap-2 pt-2">
-              <button type="button" onClick={() => setAssignModal(null)} className="rounded-lg border border-slate-200 px-4 py-2 text-sm text-slate-600 hover:bg-slate-50">Cancel</button>
-              <button type="submit" disabled={saving || (assignModal.type === 'driver' && (loadingDateDrivers || Boolean(dateDriversError)))} className="flex items-center gap-2 rounded-lg bg-teal-600 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-700 disabled:opacity-60">
-                {saving && <Loader2 className="h-4 w-4 animate-spin" />}Assign
-              </button>
-            </div>
-          </form>
-        </Modal>
+        <CancelTripModal trip={cancelTarget} service={OperatorService} onClose={onCloseCancel} onDone={onCancelled} />
       )}
 
       {confirmComplete && (
@@ -738,13 +604,14 @@ function TripsTab({ drivers, conductors, onRefresh, tripsState, focusTripId = nu
           </div>
         </Modal>
       )}
-    </div>
+    </>
   )
 }
 
-// Batch 30: the Schedule page. One page for what used to be three sidebar items (Trips, Calendar, Shift Blocks): the
-// views are Calendar, Blocks (Schedule/ShiftBlocksView.jsx) and Trips, and the one "+ Schedule" button opens the
-// existing create form from any of them. A schedule created from one view refreshes the others.
+// Batch 30: the Schedule page. One page for what used to be three sidebar items (Trips, Calendar, Shift Blocks).
+// 2026-11-27 (user): the views are Calendar, Blocks (Schedule/ShiftBlocksView.jsx) and Requests; the Trips view was
+// removed, and each trip of a block is run from the block's pop-up. The one "+ Schedule" button opens the create form
+// from any view. A schedule created from one view refreshes the others.
 function ScheduleTab({ trips, drivers, conductors, onRefresh, view, onViewChange, calendarFocus, createOnOpen = false, onCreateHandled = () => {}, openTripId = null, onOpenTripHandled = () => {} }) {
   const [reloadToken, setReloadToken] = useState(0)
   const refreshAll = useCallback(() => {
@@ -753,6 +620,8 @@ function ScheduleTab({ trips, drivers, conductors, onRefresh, view, onViewChange
   }, [onRefresh])
   const tripsState = useTripsTab({ trips, onRefresh: refreshAll })
   const views = viewsForRole('schedule', OPERATOR_ROLE)
+  const [cancelTarget, setCancelTarget] = useState(null)
+  const [cancelNotice, setCancelNotice] = useState('')
   // Batch 60 item 4: the dashboard's "Schedule a trip" quick action opens the Schedule Service form here.
   const { setShowModal, setMsg } = tripsState
   useEffect(() => {
@@ -761,21 +630,17 @@ function ScheduleTab({ trips, drivers, conductors, onRefresh, view, onViewChange
     setMsg('')
     onCreateHandled()
   }, [createOnOpen, onCreateHandled, setShowModal, setMsg])
-  // Batch 46: a trip chosen in the calendar pop-up opens the Trips view with that trip shown (filter set to All).
-  // Batch 60: a dashboard alert about missing crew opens Schedule on Trips (the portal sets the view) with its trip shown
-  // and highlighted. This page is always opened fresh from the dashboard, so the trip is the starting value.
+  // Batch 46 and 60: a trip chosen in the calendar pop-up, or in a dashboard alert, opens Blocks with the pop-up of
+  // the block that holds the trip. This page is always opened fresh from the dashboard, so the trip is the starting value.
   const [focusTripId, setFocusTripId] = useState(() => (openTripId ? Number(openTripId) : null))
-  const { setTripFilter } = tripsState
   useEffect(() => {
-    if (!openTripId) return
-    setTripFilter('all')
-    onOpenTripHandled()
-  }, [openTripId, onOpenTripHandled, setTripFilter])
+    if (openTripId) onOpenTripHandled()
+  }, [openTripId, onOpenTripHandled])
   const openTripFromCalendar = (item) => {
     setFocusTripId(Number(item.trip_id))
-    tripsState.setTripFilter('all')
-    onViewChange('trips')
+    onViewChange('blocks')
   }
+  const renderLegActions = (trip) => <TripLegActions trip={trip} tripsState={tripsState} onCancel={(t) => { setCancelNotice(''); setCancelTarget(t) }} />
 
   return (
     <>
@@ -788,15 +653,21 @@ function ScheduleTab({ trips, drivers, conductors, onRefresh, view, onViewChange
         {(active) => (
           <>
             {tripsState.msg && <p className="rounded-lg border border-teal-200 bg-teal-50 px-4 py-2 text-sm text-teal-800">{tripsState.msg}</p>}
+            {cancelNotice && <p role="status" className="rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-700">{cancelNotice}</p>}
             {active === 'calendar' && <StaffCalendar key={calendarFocus || 'today'} service={OperatorService} initialDate={calendarFocus} refreshKey={reloadToken} onOpenTrip={openTripFromCalendar} />}
-            {active === 'blocks' && <ShiftBlocksView reloadToken={reloadToken} />}
-            {active === 'trips' && <TripsTab drivers={drivers} conductors={conductors} onRefresh={refreshAll} tripsState={tripsState} focusTripId={focusTripId} onDismissFocus={() => setFocusTripId(null)} />}
+            {active === 'blocks' && <ShiftBlocksView reloadToken={reloadToken} conductors={conductors} drivers={drivers} onChanged={refreshAll} renderLegActions={renderLegActions} focusTripId={focusTripId} onFocusHandled={() => setFocusTripId(null)} />}
             {active === 'requests' && <TripRequestsPanel onDecided={refreshAll} showEmpty />}
             {/* 2026-11-14 (user): the cancelled-trip tickets needing a person moved to Finance > Refunds. */}
           </>
         )}
       </SchedulePage>
       <ScheduleServiceModal state={tripsState} drivers={drivers} conductors={conductors} />
+      <TripDialogs
+        tripsState={tripsState}
+        cancelTarget={cancelTarget}
+        onCloseCancel={() => setCancelTarget(null)}
+        onCancelled={(text) => { setCancelNotice(text); refreshAll() }}
+      />
     </>
   )
 }
@@ -811,7 +682,7 @@ export default function OperatorDashboard() {
   // Batch 60 item 4: set by the dashboard's "Schedule a trip"; the Schedule page opens its form and clears it.
   const [createOnOpen, setCreateOnOpen] = useState(false)
   const clearCreateOnOpen = useCallback(() => setCreateOnOpen(false), [])
-  // Batch 60: an alert opens a bus's Track popup on Fleets, or a trip on Schedule > Trips.
+  // Batch 60: an alert opens a bus's Track popup on Fleets, or a trip on Schedule > Blocks (2026-11-27).
   const [trackRequest, setTrackRequest] = useState(null)
   const clearTrackRequest = useCallback(() => setTrackRequest(null), [])
   const [openTripId, setOpenTripId] = useState(null)
@@ -830,7 +701,22 @@ export default function OperatorDashboard() {
     loadFull,
     handleLogout,
   } = useOperatorDashboardData()
-  const crewAlerts = useOperatorAlerts()
+  // 2026-11-24 (user): a new crew alert is a red toast that stays until dismissed; Open (on the toast or in the
+  // notification panel) shows the alert's pop-up with its actions. The alarm sound is unchanged.
+  const [openAlertId, setOpenAlertId] = useState(null)
+  const crewAlerts = useOperatorAlerts(undefined, {
+    onNewOpen: (opened) => opened.forEach((alert) => {
+      showToast({
+        key: `crew-alert-${alert.alert_id}`,
+        tone: 'danger',
+        sticky: true,
+        title: `Emergency: ${alert.type_label}`,
+        body: `${alertBusText(alert)} · Trip #${alert.trip_id}`,
+        actionLabel: 'Open',
+        onAction: () => setOpenAlertId(alert.alert_id),
+      })
+    }),
+  })
   const textMessages = useTextMessages(OperatorService, profile) // Batch 67
 
   if (loading) {
@@ -852,13 +738,13 @@ export default function OperatorDashboard() {
       profileRoleLabel="Operator"
       profileInitialFallback="O"
       onLogout={handleLogout}
-      profileAction={<NotificationBell />}
+      profileAction={<NotificationBell crewAlerts={crewAlerts} onOpenAlert={setOpenAlertId} />}
       mainClassName="bg-slate-50"
     >
         {/* w-0 min-w-full: a wide table inside a page must scroll in its card, not widen the whole portal column. */}
         <div className="w-0 min-w-full">
-        {/* Batch 58: crew alerts on every Operator page. */}
-        <OperatorAlerts alerts={crewAlerts} onTrackBus={(request) => { setTrackRequest(request); setActiveTab('fleets') }} />
+        {/* Batch 58 / 2026-11-24 (user): a crew alert opens in its pop-up (from its toast or the notification panel). */}
+        <CrewAlertModal alertId={openAlertId} alerts={crewAlerts} onClose={() => setOpenAlertId(null)} onTrackBus={(request) => { setTrackRequest(request); setActiveTab('fleets') }} />
         {activeTab === 'dashboard'  && (
           <OperatorDashboardPage
             trips={trips}
@@ -875,7 +761,7 @@ export default function OperatorDashboard() {
             onOpenStaffs={() => setActiveTab('staffs')}
             onOpenFleets={() => setActiveTab('fleets')}
             onTrackTrip={(tripId) => { setTrackRequest({ tripId }); setActiveTab('fleets') }}
-            onOpenTrip={(tripId) => { setOpenTripId(tripId); setActiveTab('schedule', 'trips') }}
+            onOpenTrip={(tripId) => { setOpenTripId(tripId); setActiveTab('schedule', 'blocks') }}
           />
         )}
         {activeTab === 'schedule'   && (

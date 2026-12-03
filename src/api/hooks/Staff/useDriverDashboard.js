@@ -9,6 +9,7 @@ import { MAP_CONFIG } from '../../../config/mapConfig';
 import { approxMeters, shouldSendPing } from '../../../utils/gpsPing';
 import { readDeepLink } from '../../../utils/notificationTarget';
 import useAssignmentCards from './useAssignmentCards';
+import { useLiveChannels, useLiveEvent, useLiveRefresh } from '../useLive';
 
 // Architecture audit follow-up (CONF-03): DriverDashboard.jsx previously
 // called DriverService directly from ~24 sites spread across the
@@ -181,7 +182,7 @@ export function useDriverPairing() {
  * `refreshPairingStatus` come from useDriverPairing() above, passed down
  * unchanged — this hook only derives `handleLogout` from `onLogout`.
  */
-export function useDriverDashboardData({ onLogout, pairing }) {
+export function useDriverDashboardData({ onLogout, pairing, refreshPairingStatus }) {
   // Batch 27, Task 1: a push tap or link may open straight onto a trip
   // (?tab=dashboard&trip=ID). Read once, as initial state.
   const [initialLink] = useState(() => readDeepLink(typeof window !== 'undefined' ? window.location.search : '', 'driver'));
@@ -197,6 +198,8 @@ export function useDriverDashboardData({ onLogout, pairing }) {
   const [assignedTripsForView, setAssignedTripsForView] = useState([]);
   const [stops, setStops] = useState([]);
   const [requestedStops, setRequestedStops] = useState([]);
+  // 2026-11-21 (user, demo): the Super Admin's GPS simulator controls this bus's location and may mark stops reached.
+  const [simulatedControl, setSimulatedControl] = useState(false);
   const [pin, setPin] = useState(null);
   const [showTripPin, setShowTripPin] = useState(false);
   const [pinInput, setPinInput] = useState('');
@@ -358,6 +361,7 @@ export function useDriverDashboardData({ onLogout, pairing }) {
     if (!isPaired || !hasActiveTrip) {
       setStops([]);
       setRequestedStops([]);
+      setSimulatedControl(false);
       stopsLoadedRef.current = false;
       return;
     }
@@ -367,8 +371,10 @@ export function useDriverDashboardData({ onLogout, pairing }) {
       if (Array.isArray(payload)) {
         setStops(payload);
         setRequestedStops([]);
+        setSimulatedControl(false);
       } else {
         setStops(payload?.stops ?? []);
+        setSimulatedControl(payload?.simulated_control === true);
         // D5: custom drop-offs passengers asked for; display only, placed after the stop they follow.
         setRequestedStops(payload?.requested_stops ?? []);
       }
@@ -536,6 +542,14 @@ export function useDriverDashboardData({ onLogout, pairing }) {
     }
     return undefined;
   }, [activeTab, hasActiveTrip, isPaired, loadStops]);
+
+  // 2026-11-21 (user, demo): while the simulator has control, stops it marks show within 20 seconds even without a
+  // live update (and the notice goes away when control is given back).
+  useEffect(() => {
+    if (!simulatedControl || !hasActiveTrip || !isPaired) return undefined;
+    const timer = setInterval(() => { void loadStops(); }, 20000);
+    return () => clearInterval(timer);
+  }, [simulatedControl, hasActiveTrip, isPaired, loadStops]);
 
   // ── Alighting proximity check (Feature 4) ─────────────────────────────────
   // Runs every 15 seconds while a trip is active. When the driver is within
@@ -902,6 +916,31 @@ export function useDriverDashboardData({ onLogout, pairing }) {
     }
   };
 
+  // 2026-11-20 (live updates): a change to this trip made elsewhere (the Operator cancels it, moves it to another bus or
+  // starts boarding) shows at once instead of on the next reload.
+  const liveChannels = useLiveChannels();
+  const refreshTripLive = useCallback(async () => {
+    try {
+      const res = await DriverService.getCurrentTrip();
+      setTrip(res?.data ?? null);
+    } catch {
+      // keep the last trip; the next full load corrects it
+    }
+    void loadStops();
+  }, [loadStops]);
+  useLiveRefresh(liveChannels?.trip_status, 'trip.status', refreshTripLive, {
+    match: (update) => Number(update?.trip_id) === Number(trip?.trip_id),
+    minGapMs: 1000,
+  });
+
+  // 2026-11-23 (advisor): the moment the crew are paired (the server's live "paired" message on this person's own
+  // channel), close the pairing pop-up and go to the dashboard. The 90-second check stays as the fallback.
+  useLiveEvent(liveChannels?.user, 'paired', () => {
+    void refreshPairingStatus?.();
+    setPairingOpen(false);
+    setActiveTab('dashboard');
+  }, { isPrivate: true });
+
   return {
     activeTab, setActiveTab, pairingOpen, setPairingOpen,
     focusTripId, openTripFromNotification, dismissTripFocus,
@@ -912,6 +951,7 @@ export function useDriverDashboardData({ onLogout, pairing }) {
     assignedTrips,
     stops,
     requestedStops,
+    simulatedControl,
     pin,
     showTripPin, setShowTripPin,
     pinInput, setPinInput,

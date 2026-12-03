@@ -6,10 +6,11 @@ import {
   CalendarDays,
   CheckCircle2,
   Gauge,
-  RefreshCw,
   User,
 } from 'lucide-react';
 import PairingScreen from './PairingScreen';
+import RefreshButton from '../ui/RefreshButton';
+import InfoTip from '../ui/InfoTip';
 import StaffPortalLayout from './StaffPortalLayout';
 import ProfilePage from '../Account/ProfilePage';
 import FirstPasswordPrompt from '../Account/FirstPasswordPrompt';
@@ -22,6 +23,7 @@ import CrewAlertCard from './CrewAlertCard';
 import StaffCalendar from './StaffCalendar';
 import DriverNavigationMap from './DriverNavigationMap';
 import DriverStopCard from './Crew/DriverStopCard';
+import { legFromTo } from '../../utils/legFromTo';
 import RouteConditions from './Crew/RouteConditions';
 import { groupRequestedStops } from '../../utils/requestedStops';
 import NotificationBellButton from './NotificationBellButton';
@@ -30,7 +32,7 @@ import CrewTodayCard from './Crew/CrewTodayCard';
 import TextSizeControl from './Crew/TextSizeControl';
 import useCrewTextSize from '../../api/hooks/Staff/useCrewTextSize';
 import useTextMessages from '../../api/hooks/useTextMessages';
-import { driverNextStep } from '../../utils/crewNextStep';
+import { driverNextStep, driverShowsEndShift } from '../../utils/crewNextStep';
 import { useDriverPairing, useDriverDashboardData } from '../../api/hooks/Staff/useDriverDashboard';
 import { getBusinessTodayLabel } from '../../utils/dates';
 import { isFinalStopAcknowledged, opensGate } from '../../utils/tripActionTiming';
@@ -154,6 +156,7 @@ function DriverDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
     trip,
     stops,
     requestedStops,
+    simulatedControl,
     shiftState,
     tripDetailsModal, setTripDetailsModal,
     loading,
@@ -194,7 +197,7 @@ function DriverDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
     handleToggleTwoFactor,
     availabilitySaving,
     handleToggleAvailability,
-  } = useDriverDashboardData({ onLogout, pairing });
+  } = useDriverDashboardData({ onLogout, pairing, refreshPairingStatus });
   const requestedGroups = groupRequestedStops(requestedStops);
 
   const derivedTripStatus = deriveTripStatus(trip || todayAssignedTrip);
@@ -223,7 +226,9 @@ function DriverDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
   const finalStopDone = isFinalStopAcknowledged(stops);
   // Batch 29: the shift (and the pairing key) unlock only after the assignment is accepted.
   const needsAcceptance = Boolean(todayAssignedTrip) && !todayAssignedTrip.driver_accepted_at;
-  const showEndShift = hasOpenShift && shiftState?.isBlockShift === true && !tripIsLive;
+  // 2026-11-20: End shift only once no leg is waiting, boarding or running (before, a waiting leg showed End shift and
+  // hid Start boarding on every shift block).
+  const showEndShift = driverShowsEndShift({ hasOpenShift, isBlockShift: shiftState?.isBlockShift, tripStatus: trip?.status });
   // Batch 61 (advisor, 2026-11-13): the Home shows one big button, the next step (it replaces the header's shift button
   // and the four Quick Actions). The server still checks every action.
   const textSize = useCrewTextSize();
@@ -288,20 +293,14 @@ function DriverDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
           <div>
             <h1 className="font-display text-2xl font-bold text-slate-900">{pageTitle}</h1>
             <p className="text-xs text-slate-500">
-              {getBusinessTodayLabel()}{currentRoute?.origin && currentRoute?.destination ? ` — ${currentRoute.origin} → ${currentRoute.destination}` : ''}
+              {getBusinessTodayLabel()}{legFromTo(currentRoute, (trip ?? todayAssignedTrip)?.leg_direction) ? ` — ${legFromTo(currentRoute, (trip ?? todayAssignedTrip)?.leg_direction)}` : ''}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 lg:justify-end">
             <span className={`crew-chip ${headerBadge.tone}`}>
               {headerBadge.label}
             </span>
-            <button
-              className="crew-chip-button"
-              onClick={loadData}
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              Refresh
-            </button>
+            <RefreshButton variant="chip" onRefresh={loadData} />
             <NotificationBellButton service={DriverService} role="driver" onOpenNotification={openTripFromNotification} />
           </div>
           </div>
@@ -337,6 +336,14 @@ function DriverDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
             >
               Dismiss
             </button>
+          </div>
+        )}
+
+        {/* 2026-11-21 (user, demo): the Super Admin's GPS simulator has taken control of this bus's location. */}
+        {simulatedControl && !showNoCurrentTripState && (
+          <div role="status" className="mb-4 flex items-start gap-2 rounded-xl border border-sky-300 bg-sky-50 px-4 py-3 text-sm text-sky-900" data-testid="driver-simulated-control">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-sky-700" aria-hidden="true" />
+            <span><strong>The location of this bus is being controlled from the GPS simulator.</strong> Your phone&apos;s location is not used for now, and stops may be marked as reached for you.</span>
           </div>
         )}
 
@@ -388,7 +395,7 @@ function DriverDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
         {!loading && activeTab === 'dashboard' && !showNoCurrentTripState && (hasActiveTrip || hasTodayAssignedTrip) && (
           <CrewTodayCard
             route={currentRoute?.route_name}
-            fromTo={currentRoute?.origin && currentRoute?.destination ? `${currentRoute.origin} → ${currentRoute.destination}` : null}
+            fromTo={legFromTo(currentRoute, (trip ?? todayAssignedTrip)?.leg_direction)}
             rows={[
               ['Bus', currentFleet?.plate_number],
               ['Leaves', formatTripSchedule(trip || todayAssignedTrip) === '-' ? null : formatTripSchedule(trip || todayAssignedTrip)],
@@ -457,10 +464,10 @@ function DriverDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
         {!loading && activeTab === 'activeTrip' && showNoCurrentTripState && upcomingTrip && (
           <section className="staff-grid lg:grid-cols-2">
             <article className="staff-card lg:col-span-2">
-              <h4 className="mb-2 text-base font-semibold text-slate-900">Upcoming Route Preview</h4>
-              <p className="mb-3 text-xs text-slate-500">
-                This is your next assigned route map so you can prepare before your shift starts.
-              </p>
+              <h4 className="mb-3 flex items-center gap-1 text-base font-semibold text-slate-900">
+                Upcoming Route Preview
+                <InfoTip label="About the route preview" text="The map of your next assigned route, so you can prepare before your shift starts." />
+              </h4>
               <DriverNavigationMap trip={upcomingTrip} stops={[]} lastGpsRef={lastGpsRef} />
             </article>
           </section>
@@ -522,7 +529,11 @@ function DriverDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
                 paired={isPaired}
                 pairingReason={pairingReason}
                 pairingOpensAt={pairing?.opensAt}
-                onPaired={() => void refreshPairingStatus()}
+                onPaired={() => {
+                  void refreshPairingStatus();
+                  setPairingOpen(false);
+                  setActiveTab('dashboard');
+                }}
               />
             )}
             {/* Batch 53 item 9 (user): the Daily PIN check is gone from the Driver; pairing (QR or pairing ID) is enough. */}
@@ -597,9 +608,8 @@ function DriverDashboardInner({ onLogout, pairing, refreshPairingStatus }) {
                   ['Status', td.status],
                   ['Fleet', fleet.plate_number || '—'],
                   ['Fleet type', fleet.fleet_type || '—'],
-                  ['Total capacity', fleet.capacity ?? '—'],
+                  ['Seats', fleet.seated_capacity ?? '—'],
                   ['Seats left', placesLeft(fleet, td, 'seated')],
-                  ['Standing places left', placesLeft(fleet, td, 'standing')],
                 ].map(([k, v]) => (
                   <div key={k} className="flex items-center justify-between gap-4 border-b border-slate-800 pb-2">
                     <span className="text-slate-500 capitalize">{k}</span>

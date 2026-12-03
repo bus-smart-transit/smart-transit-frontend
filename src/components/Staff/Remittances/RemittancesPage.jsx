@@ -7,7 +7,8 @@ import { formatCount, formatPaidAt, formatPeso } from '../../../utils/financials
 import { SkeletonTable } from '../../ui/Skeleton';
 const FIELD = 'w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:ring-2 focus:ring-teal-500';
 
-const FILTERS = [['pending', 'Pending'], ['flagged', 'Flagged'], ['confirmed', 'Confirmed'], ['resolved', 'Resolved'], ['all', 'All']];
+// 2026-11-24 (user): Pending, Confirmed and All only. A flagged or resolved batch is still listed under All, with its chip.
+const FILTERS = [['pending', 'Pending'], ['confirmed', 'Confirmed'], ['all', 'All']];
 
 const STATUS_CHIP = {
   pending: ['Pending', 'bg-amber-100 text-amber-800'],
@@ -66,6 +67,8 @@ function RemittanceCard({ row, busy, error, onConfirm, onResolve }) {
         {/* 2026-10-28 (§4.5): shifts start at 0 now; opening cash shows only for an older shift that had one. */}
         {Number(row.opening_cash) > 0 && <Figure label="Opening cash" value={row.opening_cash} />}
         <Figure label="Cash sales" value={row.cash_sales} />
+        {/* 2026-11-25 (user): baggage paid in cash on board, part of the expected cash. */}
+        {Number(row.baggage_cash) > 0 && <Figure label="Baggage" value={row.baggage_cash} />}
         <Figure label="Cash refunds" value={row.cash_refunds} />
         <Figure label={pending ? 'Expected cash' : 'Expected when confirmed'} value={row.expected_cash} strong />
       </dl>

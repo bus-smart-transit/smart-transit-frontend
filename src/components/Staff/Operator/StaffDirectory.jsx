@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Loader2, Pencil, Plus, Power, RefreshCw } from 'lucide-react';
+import { Loader2, Pencil, Plus, Power } from 'lucide-react';
 import { OpCard, OpChip, OpEmpty, OpTable } from './OperatorUI';
 import StaffRoster from './StaffRoster';
 import StaffFormModal from './StaffFormModal';
@@ -10,9 +10,11 @@ import Modal from '../../ui/Modal';
 import useStaffDirectory from '../../../api/hooks/Staff/useStaffDirectory';
 import { roleLabel } from '../../../utils/staffForm';
 import { formatPhone } from '../../../utils/phone';
+import { isRecentlyAdded, newFirst } from '../../../utils/recentlyAdded';
 import { parseAppDate } from '../../../utils/dates';
 
 import { SkeletonTable } from '../../ui/Skeleton';
+import RefreshButton from '../../ui/RefreshButton';
 const joined = (value) => {
   const date = value ? parseAppDate(value) : null;
   return date && !Number.isNaN(date.getTime())
@@ -21,7 +23,7 @@ const joined = (value) => {
 };
 
 function AvailabilityChip({ member }) {
-  if (member.deactivated) return <OpChip tone="danger">Turned off</OpChip>;
+  if (member.deactivated) return <OpChip tone="danger">Disabled</OpChip>;
   // Availability is for crews; an Operator account is just on.
   if (member.role === 'operator') return <OpChip tone="success">Active</OpChip>;
   return member.is_available
@@ -29,7 +31,7 @@ function AvailabilityChip({ member }) {
     : <OpChip tone="neutral">Not Available</OpChip>;
 }
 
-/** Turn off / turn on, asked first in plain words. A refusal (trips still to work) lists the trips. */
+/** Disable / enable (2026-11-24, user: the words Disable and Enable), asked first in plain words. A refusal (trips still to work) lists the trips. */
 function ConfirmPowerDialog({ member, onCancel, onConfirm }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -49,14 +51,14 @@ function ConfirmPowerDialog({ member, onCancel, onConfirm }) {
   };
 
   return (
-    <Modal open onClose={onCancel} title={turningOff ? `Turn off ${member.name}'s account?` : `Turn on ${member.name}'s account?`}>
+    <Modal open onClose={onCancel} title={turningOff ? `Disable ${member.name}'s account?` : `Enable ${member.name}'s account?`}>
       <div className="space-y-3 text-sm text-slate-700">
         {turningOff ? (
           <ul className="list-disc space-y-1 pl-5">
             <li>They cannot sign in, and they are signed out now.</li>
             <li>You cannot pick them for trips or shift blocks.</li>
             <li>Their past trips and shift times stay.</li>
-            <li>You can turn the account on again later.</li>
+            <li>You can enable the account again later.</li>
           </ul>
         ) : (
           <p>They can sign in again with their username or email, and you can pick them for trips.</p>
@@ -80,7 +82,7 @@ function ConfirmPowerDialog({ member, onCancel, onConfirm }) {
             className={`inline-flex min-h-11 items-center justify-center gap-2 rounded-lg px-4 font-semibold text-white disabled:opacity-60 ${turningOff ? 'bg-rose-600 hover:bg-rose-700' : 'bg-teal-600 hover:bg-teal-700'}`}
           >
             {busy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
-            {turningOff ? 'Turn off account' : 'Turn on account'}
+            {turningOff ? 'Disable account' : 'Enable account'}
           </button>
         </div>
       </div>
@@ -145,10 +147,10 @@ export default function StaffDirectory({ fleetCount, onChanged }) {
           <button
             type="button"
             onClick={() => setPower(row)}
-            aria-label={row.deactivated ? `Turn on ${row.name}'s account` : `Turn off ${row.name}'s account`}
+            aria-label={row.deactivated ? `Enable ${row.name}'s account` : `Disable ${row.name}'s account`}
             className={`inline-flex min-h-11 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold ${row.deactivated ? 'border-teal-200 text-teal-700 hover:bg-teal-50' : 'border-rose-200 text-rose-700 hover:bg-rose-50'}`}
           >
-            <Power className="h-3.5 w-3.5" aria-hidden="true" /> {row.deactivated ? 'Turn on' : 'Turn off'}
+            <Power className="h-3.5 w-3.5" aria-hidden="true" /> {row.deactivated ? 'Enable' : 'Disable'}
           </button>
         </span>
       ))),
@@ -166,9 +168,7 @@ export default function StaffDirectory({ fleetCount, onChanged }) {
         subtitle={`${directory.company?.company_name ? `Drivers, Chauffeurs and Operators of ${directory.company.company_name}. Only your company's Operators can see them.` : 'Your company\'s Drivers, Chauffeurs and Operators.'} Drivers and Chauffeurs set Available or Not Available on their profile.`}
         badge={(
           <span className="flex flex-wrap gap-2">
-            <button type="button" onClick={directory.reload} className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-slate-200 px-3 text-sm text-slate-600 hover:bg-slate-50">
-              <RefreshCw className="h-4 w-4" aria-hidden="true" /> Refresh
-            </button>
+            <RefreshButton onRefresh={directory.reload} />
             {canManage && (
               <button type="button" onClick={() => { setNotice(''); setForm({ mode: 'add' }); }} className="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-teal-600 px-3 text-sm font-semibold text-white hover:bg-teal-700">
                 <Plus className="h-4 w-4" aria-hidden="true" /> Add Staff
@@ -201,8 +201,9 @@ export default function StaffDirectory({ fleetCount, onChanged }) {
             <OpTable
               caption="Staff Directory"
               columns={columns}
-              rows={directory.staff}
+              rows={newFirst(directory.staff)}
               rowKey={(row) => row.company_user_id}
+              isNew={(row) => isRecentlyAdded(row.joined_at)}
               empty="No staff match your search."
             />
           )}
@@ -246,10 +247,10 @@ export default function StaffDirectory({ fleetCount, onChanged }) {
           onConfirm={async () => {
             if (power.deactivated) {
               await directory.reactivateStaff(power.company_user_id);
-              done(`${power.name}'s account is on again.`);
+              done(`${power.name}'s account is enabled again.`);
             } else {
               await directory.deactivateStaff(power.company_user_id);
-              done(`${power.name}'s account is turned off.`);
+              done(`${power.name}'s account is disabled.`);
             }
             setPower(null);
           }}

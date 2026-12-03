@@ -2,13 +2,14 @@ import { useState } from 'react';
 import {
   Download, Loader2, RotateCcw, Wallet, Undo2, Banknote, Ticket, Calculator, Percent, Receipt, ArrowLeftRight,
   Filter, TrendingUp, CreditCard, MapPin, ScrollText, Lightbulb, ArrowRight,
+  Luggage,
 } from 'lucide-react';
 import Card from '../../ui/Card';
 import FileTypeSelect from '../../ui/FileTypeSelect';
 import { DEFAULT_FILE_TYPE } from '../../../utils/tableExport';
 import useFinancials from '../../../api/hooks/Staff/useFinancials';
 import {
-  PRESETS, dailySeries, formatCount, formatPaidAt, formatPeso, paymentFilterPatch, paymentFilterValue, previousLabel, topRoutes,
+  PRESETS, dailySeries, formatCount, formatPaidAt, formatPeso, previousLabel, topRoutes,
 } from '../../../utils/financials';
 import { ChannelRing, TrendChart } from './FinancialCharts';
 import TransactionsTable from './TransactionsTable';
@@ -82,11 +83,9 @@ export default function FinancialsPage({ service, view = 'all', embedded = false
   const f = useFinancials(service ? { service } : undefined);
   const [fileType, setFileType] = useState(DEFAULT_FILE_TYPE);
   const { filters, summary, summaryError, summaryLoading, previousKpis, previousDays } = f;
-  const options = summary?.options ?? { routes: [], fleets: [], trips: [], channels: [] };
   const kpis = summary?.kpis;
   const showOverview = view !== 'transactions';
   const showTransactions = view !== 'overview';
-  const onlineChannels = options.channels.filter((c) => c.method === 'online');
   const vs = previousLabel(previousDays);
   const singleDay = filters.from === filters.to;
   const trend = singleDay
@@ -150,38 +149,13 @@ export default function FinancialsPage({ service, view = 'all', embedded = false
             </button>
           ))}
         </div>
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+        {/* 2026-11-24 (user): the transactions are filtered by date only (From and To); route, bus, payment and trip are gone. */}
+        <div className="grid max-w-md grid-cols-2 gap-3">
           <label className="text-xs font-medium text-slate-600">From
             <input type="date" value={filters.from} max={filters.to || undefined} onChange={(e) => e.target.value && f.updateFilters({ from: e.target.value })} className={`${FIELD} mt-1`} />
           </label>
           <label className="text-xs font-medium text-slate-600">To
             <input type="date" value={filters.to} min={filters.from || undefined} onChange={(e) => e.target.value && f.updateFilters({ to: e.target.value })} className={`${FIELD} mt-1`} />
-          </label>
-          <label className="text-xs font-medium text-slate-600">Route
-            <select value={filters.route_id} onChange={(e) => f.updateFilters({ route_id: e.target.value })} className={`${FIELD} mt-1`}>
-              <option value="">All routes</option>
-              {options.routes.map((r) => <option key={r.route_id} value={r.route_id}>{r.route_name}</option>)}
-            </select>
-          </label>
-          <label className="text-xs font-medium text-slate-600">Bus
-            <select value={filters.fleet_id} onChange={(e) => f.updateFilters({ fleet_id: e.target.value })} className={`${FIELD} mt-1`}>
-              <option value="">All buses</option>
-              {options.fleets.map((b) => <option key={b.fleet_id} value={b.fleet_id}>{b.plate_number}{b.bus_label ? ` (${b.bus_label})` : ''}</option>)}
-            </select>
-          </label>
-          <label className="text-xs font-medium text-slate-600">Payment
-            <select value={paymentFilterValue(filters)} onChange={(e) => f.updateFilters(paymentFilterPatch(e.target.value))} className={`${FIELD} mt-1`}>
-              <option value="">All payments</option>
-              <option value="method:cash">Cash</option>
-              <option value="method:online">Online (all)</option>
-              {onlineChannels.map((c) => <option key={c.channel} value={`channel:${c.channel}`}>{c.label}</option>)}
-            </select>
-          </label>
-          <label className="text-xs font-medium text-slate-600">Trip
-            <select value={filters.trip_id} onChange={(e) => f.updateFilters({ trip_id: e.target.value })} className={`${FIELD} mt-1`}>
-              <option value="">All trips</option>
-              {options.trips.map((t) => <option key={t.trip_id} value={t.trip_id}>{t.label}</option>)}
-            </select>
           </label>
         </div>
         <button type="button" onClick={f.resetFilters} className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-slate-900">
@@ -271,10 +245,12 @@ export default function FinancialsPage({ service, view = 'all', embedded = false
           </div>
 
           <Section icon={Lightbulb} title="Quick insights" hint="Key figures for the selected period.">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4" data-testid="quick-insights">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5" data-testid="quick-insights">
               <Insight icon={Calculator} label="Average fare" value={formatPeso(kpis.average_fare)} hint="Gross per paid ticket" />
               <Insight icon={Percent} label="Discounts given" value={formatPeso(summary.discounts?.total ?? 0)} hint={`${formatCount(summary.discounts?.tickets ?? 0)} discounted tickets`} />
               <Insight icon={Receipt} label="Transaction fees" value={kpis.booking_fees ? formatPeso(kpis.booking_fees.net) : 'Not provided'} hint="Online fee, not part of the fares" />
+              {/* 2026-11-25 (user): baggage paid in cash to the Chauffeur on board, apart from ticket sales. */}
+              <Insight icon={Luggage} label="Baggage (cash on board)" value={kpis.baggage ? formatPeso(kpis.baggage.collected) : 'Not provided'} hint={kpis.baggage ? `${formatCount(kpis.baggage.count)} paid on board, not in the fares` : 'Not in the fares'} />
               <Insight icon={ArrowLeftRight} label="Cash vs online" value={`${Math.round(Number(kpis.cash?.percent) || 0)}% / ${Math.round(Number(kpis.online?.percent) || 0)}%`} hint={`${formatPeso(kpis.cash?.gross)} cash · ${formatPeso(kpis.online?.gross)} online`} />
             </div>
           </Section>

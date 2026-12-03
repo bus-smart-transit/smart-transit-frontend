@@ -5,7 +5,8 @@ import { initFcmAndGetToken, stopForegroundListener } from '../../../services/fc
 import { OPERATOR_ROLE, buildLocationSearch, defaultView, resolveOperatorLocation } from '../../../utils/operatorNav';
 import { isRangeSchedule, rangeKey, rangePayload } from '../../../utils/scheduleRange';
 import { planningMessage } from '../../../utils/legPlanning';
-import { useLiveChannels, useLiveEvent } from '../useLive';
+import { useLiveChannels, useLiveEvent, useLiveRefresh } from '../useLive';
+import { newItemsSince } from '../../../utils/toastStore';
 
 // Architecture audit follow-up (CONF-03): OperatorDashboard.jsx's main
 // orchestrator component and its NotificationBell sub-component both called
@@ -214,16 +215,26 @@ export function useTripRequests(onDecided) {
  * trip declines (Driver/Chauffeur declining an assignment). Previously the
  * `NotificationBell()` component's own state/effects.
  */
-export function useNotificationBell() {  const [open, setOpen] = useState(false);
+// 2026-11-24 (user): onNew gets the unread notifications that arrived since the last read (not on the first read, the
+// page loading); the bell shows them as toasts.
+export function useNotificationBell({ onNew } = {}) {
+  const [open, setOpen] = useState(false);
   const [notifications, setNotifications] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [loadingNotifications, setLoadingNotifications] = useState(false);
+  const onNewRef = useRef(onNew);
+  useEffect(() => { onNewRef.current = onNew; }, [onNew]);
+  const seenIds = useRef(null);
 
   const loadNotifications = useCallback(async () => {
     setLoadingNotifications(true);
     try {
       const res = await OperatorService.getNotifications();
-      setNotifications(Array.isArray(res?.data?.notifications) ? res.data.notifications : []);
+      const list = Array.isArray(res?.data?.notifications) ? res.data.notifications : [];
+      const arrived = newItemsSince(seenIds.current, list.filter((n) => !n.read_at), (n) => n.id);
+      seenIds.current = new Set(list.map((n) => n.id));
+      if (arrived.length > 0) onNewRef.current?.(arrived);
+      setNotifications(list);
       setUnreadCount(Number(res?.data?.unread_count ?? 0));
     } catch {
       // Keep last-known state on transient poll errors.
@@ -289,8 +300,17 @@ export function useFleetsTab({ onRefresh }) {
   const [fleetLocations, setFleetLocations] = useState([]);
   const [manageMsg, setManageMsg] = useState('');
   const [manageSaving, setManageSaving] = useState(false);
-  const [fleetForm, setFleetForm] = useState({ plate_number: '', bus_company_name: '', body_no: '', seated_capacity: '', standing_capacity: '', fleet_type: 'public', vehicle_class: '', route_id: '', start_time: '06:00', end_time: '22:00' });
-  const [assignForm, setAssignForm] = useState({ fleet_id: '', route_id: '', start_time: '06:00', end_time: '22:00' });
+  const [fleetForm, setFleetForm] = useState({ plate_number: '', bus_company_name: '', body_no: '', seated_capacity: '', fleet_type: 'public', vehicle_class: '', operating_start_time: '06:00', operating_end_time: '22:00' });
+  // 2026-11-29 (user): the body number is given automatically; the form shows the one the next bus gets.
+  const [nextBodyNo, setNextBodyNo] = useState('');
+  const loadNextBodyNo = useCallback(async () => {
+    try {
+      const res = await OperatorService.getNextBodyNumber();
+      setNextBodyNo(res?.data?.body_no || '');
+    } catch {
+      setNextBodyNo('');
+    }
+  }, []);
 
   const refreshFleetLocations = useCallback(async () => {
     try {
@@ -316,6 +336,10 @@ export function useFleetsTab({ onRefresh }) {
       clearInterval(timer);
     };
   }, [refreshFleetLocations]);
+
+  // 2026-11-20: the Fleets map follows the buses as their positions arrive live (at most one reload every 4 seconds).
+  const fleetLiveChannels = useLiveChannels();
+  useLiveRefresh(fleetLiveChannels?.positions, 'bus.moved', () => { void refreshFleetLocations(); }, { minGapMs: 4000 });
 
   useEffect(() => {
     if (!focusedTripId) return;
@@ -370,43 +394,21 @@ export function useFleetsTab({ onRefresh }) {
       await OperatorService.createFleet({
         plate_number: fleetForm.plate_number,
         bus_company_name: fleetForm.bus_company_name || '',
-        body_no: fleetForm.body_no || '',
+        // 2026-11-29 (user): no body number is sent; the server gives the next one (B-0001, MS-0001).
         seated_capacity: Number(fleetForm.seated_capacity),
-        standing_capacity: Number(fleetForm.standing_capacity),
         fleet_type: fleetForm.fleet_type,
         vehicle_class: fleetForm.vehicle_class || null,
-        ...(fleetForm.route_id
-          ? { routes: [{ route_id: Number(fleetForm.route_id), start_time: String(fleetForm.start_time || '').trim(), end_time: String(fleetForm.end_time || '').trim() }] }
+        // 2026-11-21 (user, Dynamic Route Scheduling): the bus's hours; its route is chosen for each trip.
+        ...(fleetForm.operating_start_time && fleetForm.operating_end_time
+          ? { operating_start_time: String(fleetForm.operating_start_time).trim(), operating_end_time: String(fleetForm.operating_end_time).trim() }
           : {}),
       });
-      setFleetForm({ plate_number: '', bus_company_name: '', body_no: '', seated_capacity: '', standing_capacity: '', fleet_type: 'public', vehicle_class: '', route_id: '', start_time: '06:00', end_time: '22:00' });
+      setFleetForm({ plate_number: '', bus_company_name: '', body_no: '', seated_capacity: '', fleet_type: 'public', vehicle_class: '', operating_start_time: '06:00', operating_end_time: '22:00' });
       setManageMsg('Fleet created successfully.');
       onRefresh();
       return true;
     } catch (err) {
       setManageMsg(err?.message || 'Failed to create fleet.');
-      return false;
-    } finally {
-      setManageSaving(false);
-    }
-  };
-
-  const handleAssignRoute = async (event) => {
-    event.preventDefault();
-    setManageMsg('');
-    setManageSaving(true);
-    try {
-      await OperatorService.assignRouteToFleet(Number(assignForm.fleet_id), {
-        route_id: Number(assignForm.route_id),
-        start_time: String(assignForm.start_time || '').trim(),
-        end_time: String(assignForm.end_time || '').trim(),
-      });
-      setAssignForm({ fleet_id: '', route_id: '', start_time: '06:00', end_time: '22:00' });
-      setManageMsg('Route assigned to fleet successfully.');
-      onRefresh();
-      return true;
-    } catch (err) {
-      setManageMsg(err?.message || 'Failed to assign route to fleet.');
       return false;
     } finally {
       setManageSaving(false);
@@ -440,14 +442,13 @@ export function useFleetsTab({ onRefresh }) {
     clearManageMsg: () => setManageMsg(''),
     manageSaving,
     fleetForm, setFleetForm,
-    assignForm, setAssignForm,
+    nextBodyNo, loadNextBodyNo,
     refreshFleetLocations,
     statusToProgress,
     statusLabel,
     getLocationForTrip,
     getLocationByFleet,
     handleCreateFleet,
-    handleAssignRoute,
     openFleetMap,
   };
 }
@@ -463,7 +464,7 @@ export function useRoutesTab({ onRefresh }) {
   const [editingStopId, setEditingStopId] = useState(null);
   // 2026-11-06 (Batch 47 part A): the stop's name, a typed area label, and its map pin.
   const [stopForm, setStopForm] = useState({ stop_name: '', latitude: '', longitude: '' });
-  const [routeForm, setRouteForm] = useState({ route_name: '', origin: '', destination: '' });
+  const [routeForm, setRouteForm] = useState({ origin: '', destination: '' }); // 2026-11-20: the server names the route
   const [routeStopForm, setRouteStopForm] = useState({ route_id: '', stop_id: '', stop_order: '' });
   const [assignedStopIds, setAssignedStopIds] = useState([]);
   const [suggestedStopOrder, setSuggestedStopOrder] = useState('');
@@ -502,6 +503,13 @@ export function useRoutesTab({ onRefresh }) {
     } finally {
       setManageSaving(false);
     }
+  };
+
+  // 2026-11-20 (user): Edit route saves its name and stop order here (the page only renders). A server refusal (for
+  // example tickets already sold) is thrown back so the Edit route window can show it.
+  const handleSaveRoute = async (routeId, { details = {}, order = null } = {}) => {
+    if (Object.keys(details).length > 0) await OperatorService.updateOperatorRoute(Number(routeId), details);
+    if (order) await OperatorService.reorderOperatorRouteStops(Number(routeId), order);
   };
 
   // Batch 59 (user): delete a route that was never used; the server says why when it is still in use.
@@ -557,27 +565,13 @@ export function useRoutesTab({ onRefresh }) {
     }
   };
 
-  const handleToggleStopExpress = async (routeId, routeStopId, served) => {
-    setManageSaving(true);
-    setManageMsg('');
-    try {
-      await OperatorService.setOperatorRouteStopExpress(Number(routeId), Number(routeStopId), served);
-      setManageMsg(served ? 'Express trips will stop here.' : 'Express trips will no longer stop here.');
-      onRefresh();
-    } catch (err) {
-      setManageMsg(err?.message || 'Failed to update express stop setting.');
-    } finally {
-      setManageSaving(false);
-    }
-  };
-
   const handleCreateRoute = async (event) => {
     event.preventDefault();
     setManageSaving(true);
     setManageMsg('');
     try {
       await OperatorService.createOperatorRoute(routeForm);
-      setRouteForm({ route_name: '', origin: '', destination: '' });
+      setRouteForm({ origin: '', destination: '' });
       setManageMsg('Route created successfully.');
       onRefresh();
       return true;
@@ -669,8 +663,8 @@ export function useRoutesTab({ onRefresh }) {
     handleCreateStop,
     handleDeleteStop,
     handleDeleteRoute,
+    handleSaveRoute,
     handleRemoveStopFromRoute,
-    handleToggleStopExpress,
     handleCreateRoute,
     handleAddStopToRoute,
   };
@@ -696,11 +690,12 @@ export function useTripsTab({ trips, onRefresh }) {
   const [statusOverrideSaving, setStatusOverrideSaving] = useState(false);
   const [statusOverrideMsg, setStatusOverrideMsg] = useState('');
   const [form, setForm] = useState({
-    fleet_route_id: '',
+    route_id: '', // 2026-11-21 (user, Dynamic Route Scheduling): the route and the bus are chosen here
+    fleet_id: '',
     trip_date: '',
     to_date: '',
     departure_time: '',
-    trip_type: 'one_way',
+    trip_type: 'round_trip', // 2026-11-21 (user): every schedule is a multi-leg block (out and back)
     return_departure_time: '',
     driver_id: '',
     conductor_id: '',
@@ -713,13 +708,14 @@ export function useTripsTab({ trips, onRefresh }) {
   const [saving, setSaving] = useState(false);
   const [actionInFlight, setActionInFlight] = useState(null); // tripId currently being actioned
   const [msg, setMsg] = useState('');
-  const [fleetRoutes, setFleetRoutes] = useState([]);
+  const [scheduleRoutes, setScheduleRoutes] = useState([]);
   const [visibleTrips, setVisibleTrips] = useState(trips);
   const [visibleTripsMeta, setVisibleTripsMeta] = useState({ current_page: 1, last_page: 1, total: 0 });
   const [loadingMoreTrips, setLoadingMoreTrips] = useState(false);
 
+  // 2026-11-21 (user, Dynamic Route Scheduling): every route of the company can be scheduled on any free bus.
   useEffect(() => {
-    OperatorService.getOperatorFleetRoutes().then(r => setFleetRoutes(r?.data ?? [])).catch(() => {});
+    OperatorService.getOperatorRoutes().then((r) => setScheduleRoutes(Array.isArray(r?.data) ? r.data : [])).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -770,11 +766,12 @@ export function useTripsTab({ trips, onRefresh }) {
   const currentRangePreview = rangePreview && rangePreview.key === rangeKey(form) ? rangePreview.data : null;
 
   const blankScheduleForm = () => ({
-    fleet_route_id: '',
+    route_id: '', // 2026-11-21 (user, Dynamic Route Scheduling): the route and the bus are chosen here
+    fleet_id: '',
     trip_date: '',
     to_date: '',
     departure_time: '',
-    trip_type: 'one_way',
+    trip_type: 'round_trip', // 2026-11-21 (user): every schedule is a multi-leg block (out and back)
     return_departure_time: '',
     driver_id: '',
     conductor_id: '',
@@ -827,35 +824,22 @@ export function useTripsTab({ trips, onRefresh }) {
     }
     setSaving(true); setMsg('');
     try {
-      if (form.trip_type === 'round_trip') {
-        const created = await OperatorService.createShiftBlock({
-          fleet_route_id: Number(form.fleet_route_id),
-          driver_id: Number(form.driver_id),
-          conductor_id: Number(form.conductor_id),
-          block_type: form.block_type,
-          scheduled_date: form.trip_date,
-          service_type: form.service_type || 'regular',
-          leg_departure_times: Array.isArray(form.leg_departure_times)
-            ? form.leg_departure_times
-            : ['06:00', '08:30', '11:00', '13:30'],
-        });
-        // 2026-10-27 (§4.2): the server's planning flags (overtime, driving limit, rest) for the saved times.
-        setMsg(planningMessage('Shift block scheduled.', created?.data?.planning?.flags));
-      } else {
-        await OperatorService.scheduleTrip({
-          fleet_route_id: Number(form.fleet_route_id),
-          trip_date: form.trip_date,
-          departure_time: form.departure_time,
-          trip_type: 'one_way',
-          service_type: form.service_type || 'regular',
-          return_departure_time: null,
-          // Batch 46: a single trip may wait for its crew ("Choose later"); it cannot board until both are assigned.
-          driver_id: form.driver_id ? Number(form.driver_id) : null,
-          conductor_id: form.conductor_id ? Number(form.conductor_id) : null,
-          notes: form.notes,
-        });
-        setMsg(form.driver_id && form.conductor_id ? 'Ad hoc trip scheduled.' : 'Trip scheduled. Assign its crew before it can start boarding.');
-      }
+      // 2026-11-21 (user, Dynamic Route Scheduling): every schedule is a multi-leg block that goes out and comes back.
+      const created = await OperatorService.createShiftBlock({
+        fleet_id: Number(form.fleet_id),
+        route_id: Number(form.route_id),
+        // 2026-11-23 (advisor): the crew may be assigned later.
+        driver_id: form.driver_id ? Number(form.driver_id) : null,
+        conductor_id: form.conductor_id ? Number(form.conductor_id) : null,
+        block_type: form.block_type,
+        scheduled_date: form.trip_date,
+        service_type: form.service_type || 'regular',
+        leg_departure_times: Array.isArray(form.leg_departure_times)
+          ? form.leg_departure_times
+          : ['06:00', '08:30', '11:00', '13:30'],
+      });
+      // 2026-10-27 (§4.2): the server's planning flags (overtime, driving limit, rest) for the saved times.
+      setMsg(planningMessage('Shift block scheduled.', created?.data?.planning?.flags));
 
       setForm(blankScheduleForm());
       setShowModal(false);
@@ -869,8 +853,16 @@ export function useTripsTab({ trips, onRefresh }) {
   const assignCrew = async (trip, { driverId, conductorId }) => {
     setSaving(true); setMsg('');
     try {
-      if (driverId && !trip.driver_id) await OperatorService.assignDriver(trip.trip_id, Number(driverId));
-      if (conductorId && !trip.conductor_id) await OperatorService.assignConductor(trip.trip_id, Number(conductorId));
+      // 2026-11-23: a trip of a schedule (shift block) gets its crew through the block, so every trip of it does.
+      if (trip.shift_block_id) {
+        await OperatorService.updateShiftBlockAssignment(trip.shift_block_id, {
+          ...(driverId && !trip.driver_id ? { driver_id: Number(driverId) } : {}),
+          ...(conductorId && !trip.conductor_id ? { conductor_id: Number(conductorId) } : {}),
+        });
+      } else {
+        if (driverId && !trip.driver_id) await OperatorService.assignDriver(trip.trip_id, Number(driverId));
+        if (conductorId && !trip.conductor_id) await OperatorService.assignConductor(trip.trip_id, Number(conductorId));
+      }
       setMsg('Crew assigned.');
       setAssignModal(null);
       onRefresh();
@@ -969,7 +961,7 @@ export function useTripsTab({ trips, onRefresh }) {
     saving,
     actionInFlight,
     msg, setMsg,
-    fleetRoutes,
+    scheduleRoutes,
     visibleTrips,
     visibleTripsMeta,
     loadingMoreTrips,
@@ -1062,7 +1054,6 @@ export function useShiftBlocksTab(reloadToken = 0) {
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState('');
-  const [fleetRoutes, setFleetRoutes] = useState([]);
 
   const loadBlocks = useCallback(async () => {
     setLoading(true);
@@ -1089,10 +1080,6 @@ export function useShiftBlocksTab(reloadToken = 0) {
     }, 0);
     return () => clearTimeout(timer);
   }, [loadBlocks, reloadToken]);
-
-  useEffect(() => {
-    OperatorService.getOperatorFleetRoutes().then((r) => setFleetRoutes(r?.data ?? [])).catch(() => {});
-  }, []);
 
   const handleCreate = async (payload) => {
     setSaving(true);
@@ -1153,6 +1140,29 @@ export function useShiftBlocksTab(reloadToken = 0) {
     }
   };
 
+  // 2026-11-23 (advisor): the crew of a schedule made without one; it goes on every trip of the block, and the server
+  // runs the same checks as when scheduling (role, company, one block a day, rest) and notifies each person.
+  const [crewSaving, setCrewSaving] = useState(false);
+  const [crewMsg, setCrewMsg] = useState('');
+  const handleAssignCrew = async (block, { driverId, conductorId }) => {
+    setCrewSaving(true);
+    setCrewMsg('');
+    try {
+      await OperatorService.updateShiftBlockAssignment(block.shift_block_id, {
+        ...(driverId && !block.driver_id ? { driver_id: Number(driverId) } : {}),
+        ...(conductorId && !block.conductor_id ? { conductor_id: Number(conductorId) } : {}),
+      });
+      setMsg('Crew assigned. They were notified.');
+      void loadBlocks();
+      return true;
+    } catch (err) {
+      setCrewMsg(err?.message || 'Could not assign the crew.');
+      return false;
+    } finally {
+      setCrewSaving(false);
+    }
+  };
+
   return {
     blocks,
     blockCards,
@@ -1160,12 +1170,14 @@ export function useShiftBlocksTab(reloadToken = 0) {
     showCreateModal, setShowCreateModal,
     saving,
     msg, setMsg,
-    fleetRoutes,
     loadBlocks,
     handleCreate,
     handleCancel,
     handleOverrideHandoff,
     handleMarkReviewed,
     handleRescheduleLeg,
+    handleAssignCrew,
+    crewSaving,
+    crewMsg,
   };
 }

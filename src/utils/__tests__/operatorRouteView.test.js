@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  buildRouteRows, filterRouteRows, municipalityOptions, formatDuration, routeActivity, upcomingTripsFor, assignmentsOnRoute, sortedRouteStops,
+  buildRouteRows, filterRouteRows, municipalityOptions, formatDuration, routeActivity, upcomingTripsFor, assignmentsOnRoute, sortedRouteStops, routeNameFrom, moveItem,
 } from '../operatorRouteView';
 
 const TODAY = '2026-10-06';
@@ -33,7 +33,15 @@ describe('formatDuration', () => {
 });
 
 describe('buildRouteRows', () => {
-  const rows = buildRouteRows({ routes: [tagum, empty, stale], fleets: [fleet(1), fleet(2, { status: 'inactive' }), fleet(3, { fleet_routes: [{ route_id: 4, status: 'inactive' }] })] });
+  // 2026-11-21 (user, Dynamic Route Scheduling): a route's active buses are those with a trip on it today or later.
+  const onRoute = (id, routeId, status, date, plate) => ({ trip_id: id, status, trip_date: date, departure_time: '08:00:00', fleet_route: { route_id: routeId, fleet_id: id, fleet: { fleet_id: id, plate_number: plate } } });
+  const trips = [
+    onRoute(1, 4, 'scheduled', TODAY, 'PLT-1'),
+    onRoute(1, 4, 'scheduled', '2026-10-07', 'PLT-1'), // the same bus again: listed once
+    onRoute(2, 5, 'cancelled', TODAY, 'PLT-2'), // cancelled: does not count
+    onRoute(3, 5, 'scheduled', '2026-10-01', 'PLT-3'), // in the past: does not count
+  ];
+  const rows = buildRouteRows({ routes: [tagum, empty, stale], trips, today: TODAY });
   const byId = (id) => rows.find((row) => row.routeId === id);
 
   it('takes municipalities, distance and duration from the stops on the route', () => {
@@ -49,7 +57,7 @@ describe('buildRouteRows', () => {
     expect(byId(5).municipalities).toEqual([]);
   });
 
-  it('is active only with an active fleet on an active assignment', () => {
+  it('is active only with a bus scheduled on it today or later', () => {
     expect(byId(4).status.key).toBe('active');
     expect(byId(4).activeFleets.map((item) => item.plate)).toEqual(['PLT-1']);
     expect(byId(5).status.key).toBe('no_fleet');
@@ -62,7 +70,7 @@ describe('buildRouteRows', () => {
 });
 
 describe('filters', () => {
-  const rows = buildRouteRows({ routes: [tagum, empty], fleets: [] });
+  const rows = buildRouteRows({ routes: [tagum, empty], trips: [] });
   it('lists the municipalities once, sorted', () => {
     expect(municipalityOptions(rows)).toEqual(['Carmen', 'Davao City', 'Tagum City']);
   });
@@ -142,5 +150,31 @@ describe('stops directory helpers', () => {
     expect(formatElapsed(38)).toBe('38 s');
     expect(formatElapsed(60)).toBe('1 min');
     expect(formatElapsed(125)).toBe('2 min 5 s');
+  });
+});
+
+describe('routeNameFrom', () => {
+  it('names a route "{origin} to {destination}", like the server', () => {
+    expect(routeNameFrom('  Ecoland   Terminal ', 'Tagum Terminal')).toBe('Ecoland Terminal to Tagum Terminal');
+  });
+
+  it('is empty until both places are typed', () => {
+    expect(routeNameFrom('Ecoland Terminal', '')).toBe('');
+    expect(routeNameFrom(undefined, 'Tagum')).toBe('');
+  });
+});
+
+describe('moveItem', () => {
+  it('moves an item up or down by one place and leaves the input alone', () => {
+    const list = ['a', 'b', 'c'];
+    expect(moveItem(list, 2, -1)).toEqual(['a', 'c', 'b']);
+    expect(moveItem(list, 0, 1)).toEqual(['b', 'a', 'c']);
+    expect(list).toEqual(['a', 'b', 'c']);
+  });
+
+  it('keeps the order when the move would leave the list', () => {
+    expect(moveItem(['a', 'b'], 0, -1)).toEqual(['a', 'b']);
+    expect(moveItem(['a', 'b'], 1, 1)).toEqual(['a', 'b']);
+    expect(moveItem(null, 0, 1)).toEqual([]);
   });
 });

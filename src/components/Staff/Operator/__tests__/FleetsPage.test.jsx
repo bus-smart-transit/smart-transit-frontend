@@ -6,6 +6,7 @@ import { getBusinessToday } from '../../../../utils/dates';
 const mocks = vi.hoisted(() => ({
   getFleetLocations: vi.fn(),
   createFleet: vi.fn(),
+  getNextBodyNumber: vi.fn(),
   assignRouteToFleet: vi.fn(),
   saveDispatchDecision: vi.fn(),
   updateFleet: vi.fn(),
@@ -17,7 +18,7 @@ vi.mock('../../FareRulesPanel', () => ({ default: () => <div>fare-rules-panel</d
 vi.mock('../FleetTrackingMap', () => ({ default: ({ trip }) => <div>map-for-trip-{trip.trip_id}</div> }));
 
 const today = getBusinessToday();
-const fleet = (id, extra = {}) => ({ fleet_id: id, plate_number: `PLT-${id}`, body_no: `B${id}`, capacity: 40, seated_capacity: 30, standing_capacity: 10, status: 'active', fleet_type: 'public', vehicle_class: 'aircon', fleet_routes: [{ route: { route_name: 'Davao - Tagum' } }], ...extra });
+const fleet = (id, extra = {}) => ({ fleet_id: id, plate_number: `PLT-${id}`, body_no: `B${id}`, capacity: 40, seated_capacity: 30, standing_capacity: 10, status: 'active', fleet_type: 'public', vehicle_class: 'aircon', operating_start_time: '05:00:00', operating_end_time: '22:00:00', fleet_routes: [{ route: { route_name: 'Davao - Tagum' } }], ...extra });
 const trip = (id, fleetId, status, extra = {}) => ({
   trip_id: id, trip_date: today, departure_time: '08:00:00', status, total_occupancy: 10,
   driver: { user: { name: 'Dina Driver' } }, conductor: { user: { name: 'Carl Conductor' } },
@@ -39,6 +40,7 @@ describe('FleetsPage', () => {
     vi.clearAllMocks();
     mocks.getFleetLocations.mockResolvedValue({ data: [fresh(1)] });
     mocks.createFleet.mockResolvedValue({});
+    mocks.getNextBodyNumber.mockResolvedValue({ data: { body_no: 'B-0004' } });
     mocks.assignRouteToFleet.mockResolvedValue({});
     mocks.saveDispatchDecision.mockResolvedValue({});
   });
@@ -79,7 +81,7 @@ describe('FleetsPage', () => {
     expect(within(dialog).getByText('map-for-trip-1')).toBeInTheDocument();
     expect(within(dialog).getByText(/Dina Driver/)).toBeInTheDocument();
     expect(within(dialog).getByText(/Last update/)).toBeInTheDocument();
-    expect(within(dialog).getByText(/10 of 40/)).toBeInTheDocument();
+    expect(within(dialog).getByTestId('onboard-now')).toBeInTheDocument(); // 2026-11-27: on board now, not seats taken
     expect(within(dialog).getByRole('button', { name: 'Open in Google Maps' })).toBeEnabled();
   });
 
@@ -88,8 +90,21 @@ describe('FleetsPage', () => {
     await waitFor(() => expect(within(rowFor('PLT-1')).getByText('Active')).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: 'Track fleet PLT-1' }));
     const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByTestId('onboard-now')).toHaveTextContent('7 of 40');
-    expect(within(dialog).getByText(/10 of 40/)).toBeInTheDocument(); // tickets sold is still shown
+    expect(within(dialog).getByTestId('onboard-now')).toHaveTextContent('7 of 30 (23%)');
+    expect(within(dialog).getByTestId('tickets-sold')).toHaveTextContent(/^10$/); // tickets sold is still shown
+  });
+
+  // 2026-11-26 (user): tickets sold is a count only (no "of 40"). 2026-11-27: the load is on board now; no Seats taken
+  // now and no Passengers line.
+  it('shows tickets sold as a count and the load as passengers on board now', async () => {
+    renderPage({ trips: [trip(1, 1, 'departed', { total_occupancy: 9, onboard_count: 0, passenger_count: { tickets_sold: 12 } })] });
+    await waitFor(() => expect(within(rowFor('PLT-1')).getByText('Active')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Track fleet PLT-1' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByTestId('tickets-sold')).toHaveTextContent(/^12$/);
+    expect(within(dialog).getByTestId('onboard-now')).toHaveTextContent('0 of 30 (0%)');
+    expect(within(dialog).queryByTestId('seats-taken')).toBeNull();
+    expect(within(dialog).queryByTestId('passenger-count-line')).toBeNull();
   });
 
   it('says "Not provided" when the trip carries no on-board count', async () => {
@@ -192,28 +207,34 @@ describe('FleetsPage', () => {
     renderPage({ onRefresh });
     fireEvent.click(screen.getByRole('button', { name: /Add fleet/ }));
     const dialog = await screen.findByRole('dialog');
-    fireEvent.change(within(dialog).getByLabelText('Plate number'), { target: { value: 'NEW-999' } });
-    fireEvent.change(within(dialog).getByLabelText('Seated capacity'), { target: { value: '30' } });
-    fireEvent.change(within(dialog).getByLabelText('Standing capacity'), { target: { value: '10' } });
+    fireEvent.change(within(dialog).getByLabelText(/^Plate number/), { target: { value: 'NEW-999' } });
+    fireEvent.change(within(dialog).getByLabelText(/^Seats/), { target: { value: '30' } });
+    // 2026-11-29 (user): the body number is given automatically; the form shows the next one and sends none.
+    expect(await within(dialog).findByText('B-0004')).toBeInTheDocument();
     fireEvent.change(within(dialog).getByLabelText('Vehicle class'), { target: { value: 'aircon' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Create fleet' }));
-    await waitFor(() => expect(mocks.createFleet).toHaveBeenCalledWith(expect.objectContaining({ plate_number: 'NEW-999', seated_capacity: 30, standing_capacity: 10, vehicle_class: 'aircon', fleet_type: 'public' })));
+    await waitFor(() => expect(mocks.createFleet).toHaveBeenCalledWith(expect.objectContaining({ plate_number: 'NEW-999', seated_capacity: 30, vehicle_class: 'aircon', fleet_type: 'public' })));
+    expect(mocks.createFleet.mock.calls[0][0]).not.toHaveProperty('standing_capacity');
+    expect(mocks.createFleet.mock.calls[0][0]).not.toHaveProperty('body_no');
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(screen.getByText('Fleet created successfully.')).toBeInTheDocument();
     expect(onRefresh).toHaveBeenCalled();
   });
 
-  it('adds the route with its operating times when one is chosen', async () => {
+  // 2026-11-21 (user, Dynamic Route Scheduling): a bus is added with its operating hours; no route is chosen here.
+  it('adds the bus with its operating hours and no route', async () => {
     renderPage();
     fireEvent.click(screen.getByRole('button', { name: /Add fleet/ }));
     const dialog = await screen.findByRole('dialog');
-    fireEvent.change(within(dialog).getByLabelText('Plate number'), { target: { value: 'NEW-1' } });
-    fireEvent.change(within(dialog).getByLabelText('Seated capacity'), { target: { value: '30' } });
-    fireEvent.change(within(dialog).getByLabelText('Standing capacity'), { target: { value: '0' } });
-    fireEvent.change(within(dialog).getByLabelText('Route (optional)'), { target: { value: '10' } });
-    expect(within(dialog).getByLabelText('Operating start')).toHaveValue('06:00');
+    fireEvent.change(within(dialog).getByLabelText(/^Plate number/), { target: { value: 'NEW-1' } });
+    fireEvent.change(within(dialog).getByLabelText(/^Seats/), { target: { value: '30' } });
+    fireEvent.change(within(dialog).getByLabelText('Vehicle class'), { target: { value: 'aircon' } });
+    expect(within(dialog).getByLabelText(/^Operating start/)).toHaveValue('06:00');
+    fireEvent.change(within(dialog).getByLabelText(/^Operating end/), { target: { value: '21:30' } });
+    expect(within(dialog).queryByLabelText('Route (optional)')).not.toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Create fleet' }));
-    await waitFor(() => expect(mocks.createFleet).toHaveBeenCalledWith(expect.objectContaining({ routes: [{ route_id: 10, start_time: '06:00', end_time: '22:00' }] })));
+    await waitFor(() => expect(mocks.createFleet).toHaveBeenCalledWith(expect.objectContaining({ operating_start_time: '06:00', operating_end_time: '21:30' })));
+    expect(mocks.createFleet.mock.calls[0][0]).not.toHaveProperty('routes');
   });
 
   it('keeps the modal open and shows the error when creating a fleet fails', async () => {
@@ -221,23 +242,21 @@ describe('FleetsPage', () => {
     renderPage();
     fireEvent.click(screen.getByRole('button', { name: /Add fleet/ }));
     const dialog = await screen.findByRole('dialog');
-    fireEvent.change(within(dialog).getByLabelText('Plate number'), { target: { value: 'DUP-1' } });
-    fireEvent.change(within(dialog).getByLabelText('Seated capacity'), { target: { value: '30' } });
-    fireEvent.change(within(dialog).getByLabelText('Standing capacity'), { target: { value: '0' } });
+    fireEvent.change(within(dialog).getByLabelText(/^Plate number/), { target: { value: 'DUP-1' } });
+    fireEvent.change(within(dialog).getByLabelText(/^Seats/), { target: { value: '30' } });
+    fireEvent.change(within(dialog).getByLabelText('Vehicle class'), { target: { value: 'aircon' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Create fleet' }));
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('plate already used');
     expect(screen.getByRole('dialog')).toBeInTheDocument();
   });
 
-  it('assigns a route to a fleet from a modal', async () => {
+  // 2026-11-21 (user, Dynamic Route Scheduling): the route is chosen when a trip is scheduled, so there is no Assign
+  // route step; each bus shows its own operating hours instead.
+  it("has no Assign route step and shows each bus's operating hours", () => {
     renderPage();
-    fireEvent.click(screen.getByRole('button', { name: 'Assign route' }));
-    const dialog = await screen.findByRole('dialog');
-    fireEvent.change(within(dialog).getByLabelText('Fleet'), { target: { value: '3' } });
-    fireEvent.change(within(dialog).getByLabelText('Route'), { target: { value: '10' } });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Assign route' }));
-    await waitFor(() => expect(mocks.assignRouteToFleet).toHaveBeenCalledWith(3, { route_id: 10, start_time: '06:00', end_time: '22:00' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: 'Assign route' })).not.toBeInTheDocument();
+    expect(screen.getAllByTestId('fleet-hours').length).toBeGreaterThan(0);
+    expect(mocks.assignRouteToFleet).not.toHaveBeenCalled();
   });
 
   it('has exactly one header action', async () => {
@@ -261,15 +280,16 @@ describe('FleetsPage', () => {
     renderPage({ onRefresh });
     fireEvent.click(screen.getByRole('button', { name: 'Edit fleet PLT-1' }));
     const dialog = screen.getByRole('dialog');
-    expect(within(dialog).getByLabelText('Plate number')).toHaveValue('PLT-1');
+    expect(within(dialog).getByLabelText(/^Plate number/)).toHaveValue('PLT-1');
 
-    fireEvent.change(within(dialog).getByLabelText('Seated capacity'), { target: { value: '20' } });
+    fireEvent.change(within(dialog).getByLabelText(/^Seats/), { target: { value: '20' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('Choose at least 32.');
 
-    fireEvent.change(within(dialog).getByLabelText('Seated capacity'), { target: { value: '35' } });
+    fireEvent.change(within(dialog).getByLabelText(/^Seats/), { target: { value: '35' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
-    await waitFor(() => expect(mocks.updateFleet).toHaveBeenLastCalledWith(1, expect.objectContaining({ plate_number: 'PLT-1', seated_capacity: 35, standing_capacity: 10 })));
+    await waitFor(() => expect(mocks.updateFleet).toHaveBeenLastCalledWith(1, expect.objectContaining({ plate_number: 'PLT-1', seated_capacity: 35 })));
+    expect(mocks.updateFleet.mock.calls.at(-1)[1]).not.toHaveProperty('standing_capacity');
     expect(await screen.findByText('Fleet PLT-1 updated.')).toBeInTheDocument();
     expect(onRefresh).toHaveBeenCalled();
   });

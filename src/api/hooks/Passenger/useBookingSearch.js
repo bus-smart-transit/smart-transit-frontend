@@ -2,6 +2,30 @@ import { useEffect, useState } from 'react'
 import { getBookingStops, getDepartures, getTrips, readApiError, resolveTrip } from '../../../services/bookingService'
 import { findStopId } from '../../../utils/bookingQuery'
 
+/** 2026-11-27 (user): how often today's trip lists ask the server again, so a trip scheduled later shows up. */
+export const TRIPS_REFRESH_MS = 60000
+
+/**
+ * A number that goes up every `intervalMs` while the page is visible, and when the passenger comes back to the tab.
+ * A list that reads it asks the server again and keeps showing what it has meanwhile (no loading flash).
+ */
+export function useRefreshTick(enabled, intervalMs = TRIPS_REFRESH_MS) {
+  const [tick, setTick] = useState(0)
+  useEffect(() => {
+    if (!enabled || !intervalMs) return undefined
+    const bump = () => {
+      if (document.visibilityState === 'visible') setTick((n) => n + 1)
+    }
+    const timer = setInterval(bump, intervalMs)
+    document.addEventListener('visibilitychange', bump)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', bump)
+    }
+  }, [enabled, intervalMs])
+  return tick
+}
+
 /**
  * Where a passenger can board and get off, computed on the server from data (C3).
  * Origins are every stopping stop on a route with an active fleet; once an
@@ -44,6 +68,8 @@ export function useBookingStops(originStopId, originCode = '') {
     tripsPerPage: origins.meta?.trips_per_page ?? null,
     // Batch 54 (user): [{ key, label }] for the trips page's bus type filter, from the server.
     busTypes: Array.isArray(origins.meta?.bus_types) ? origins.meta.bus_types : [],
+    // 2026-11-29 (user): [{ company_id, company_name }] for the Bus company search.
+    companies: Array.isArray(origins.meta?.companies) ? origins.meta.companies : [],
     destinationGroups: destinationsReady ? destinations.groups : [],
     loadingOrigins: !origins.ready,
     loadingDestinations: destinationKey !== null && !destinationsReady,
@@ -124,9 +150,11 @@ export function useDepartures({ enabled, originStopId, destinationStopId, date, 
  */
 // Batch 52 item 1: `town` or `province` lists the trips you can board in that area; `prefer` is its stop ids nearest
 // first, measured on the device (the position itself is never sent).
-export function useAvailableTrips({ enabled = true, from = '', to = '', date = '', page = 1, perPage = null, seatType = 'seated', town = '', province = '', prefer = '', busType = '' }) {
-  const key = enabled ? [from, to, date, page, perPage ?? '', seatType, town, province, prefer, busType].join('|') : null
+export function useAvailableTrips({ enabled = true, from = '', to = '', date = '', page = 1, perPage = null, seatType = 'seated', town = '', province = '', prefer = '', busType = '', company = '' }) {
+  const key = enabled ? [from, to, date, page, perPage ?? '', seatType, town, province, prefer, busType, company].join('|') : null
   const [result, setResult] = useState({ key: null, data: null, error: '' })
+  // 2026-11-27 (user): the list is asked for again every minute and on coming back to the tab (TRIPS_REFRESH_MS).
+  const tick = useRefreshTick(Boolean(key))
 
   useEffect(() => {
     if (!key) return undefined
@@ -137,6 +165,7 @@ export function useAvailableTrips({ enabled = true, from = '', to = '', date = '
     if (date) params.date = date
     if (perPage) params.per_page = perPage
     if (busType) params.bus_type = busType
+    if (company) params.company = company
     if (town) params.town = town
     else if (province) params.province = province
     if ((town || province) && prefer) params.prefer = prefer
@@ -144,9 +173,9 @@ export function useAvailableTrips({ enabled = true, from = '', to = '', date = '
       .then((data) => { if (!cancelled) setResult({ key, data, error: '' }) })
       .catch((err) => { if (!cancelled) setResult({ key, data: null, error: readApiError(err, 'We could not look up trips right now.').message }) })
     return () => { cancelled = true }
-    // key encodes every input used above.
+    // key encodes every input used above; tick asks again for the same inputs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key])
+  }, [key, tick])
 
   const current = result.key === key
   const data = current ? result.data : null
@@ -171,9 +200,10 @@ export function useAvailableTrips({ enabled = true, from = '', to = '', date = '
  * none there, the province; with none there either, every trip. `shown` says which ({ level: 'town'|'province'|'all',
  * name }) and `note` says it in plain words when it had to widen. `area` = { town, province, prefer } or null.
  */
-export function useAreaTrips({ enabled = true, area = null, date = '', perPage = null, seatType = 'seated' }) {
-  const key = enabled && area ? [area.town, area.province, area.prefer, date, perPage ?? '', seatType].join('|') : null
+export function useAreaTrips({ enabled = true, area = null, date = '', perPage = null, seatType = 'seated', company = '' }) {
+  const key = enabled && area ? [area.town, area.province, area.prefer, date, perPage ?? '', seatType, company].join('|') : null
   const [result, setResult] = useState({ key: null, data: null, shown: null, note: '', error: '' })
+  const tick = useRefreshTick(Boolean(key))
 
   useEffect(() => {
     if (!key) return undefined
@@ -181,6 +211,7 @@ export function useAreaTrips({ enabled = true, area = null, date = '', perPage =
     const base = { seat_type: seatType, page: 1 }
     if (date) base.date = date
     if (perPage) base.per_page = perPage
+    if (company) base.company = company
     const steps = [
       area.town ? { level: 'town', name: area.town, params: { town: area.town, prefer: area.prefer || undefined } } : null,
       area.province ? { level: 'province', name: area.province, params: { province: area.province, prefer: area.prefer || undefined } } : null,
@@ -206,9 +237,9 @@ export function useAreaTrips({ enabled = true, area = null, date = '', perPage =
       }
     })()
     return () => { cancelled = true }
-    // key encodes every input used above.
+    // key encodes every input used above; tick asks again for the same inputs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key])
+  }, [key, tick])
 
   const current = result.key === key
   const data = current ? result.data : null
