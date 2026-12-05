@@ -46,6 +46,15 @@ export function formatRangeDay(date) {
   return new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric' }).format(new Date(parsed));
 }
 
+/** 2026-12-05 (user): the range in one phrase, "Sat, Dec 5 to Thu, Dec 31" ('' when there are no days). */
+export function rangeSpan(days) {
+  const list = Array.isArray(days) ? days : [];
+  if (list.length === 0) return '';
+  const first = formatRangeDay(list[0].date);
+  const last = formatRangeDay(list[list.length - 1].date);
+  return list.length === 1 ? first : `${first} to ${last}`;
+}
+
 /** The confirm button's words for a preview: "Schedule 1 day", "Schedule 4 days". */
 export function scheduleButtonLabel(createCount) {
   return createCount === 1 ? 'Schedule 1 day' : `Schedule ${createCount} days`;
