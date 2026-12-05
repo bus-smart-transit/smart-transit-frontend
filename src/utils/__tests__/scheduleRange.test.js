@@ -53,3 +53,12 @@ test('scheduleButtonLabel', () => {
   expect(scheduleButtonLabel(1)).toBe('Schedule 1 day');
   expect(scheduleButtonLabel(4)).toBe('Schedule 4 days');
 });
+
+// 2026-12-05 (user: an 8-day range gave a server error): crew not chosen yet is sent as null, never 0.
+describe('rangePayload crew', () => {
+  test('sends no crew as null and a chosen crew as a number', () => {
+    const base = { fleet_id: '3', route_id: '6', block_type: 'morning', trip_date: '2026-12-06', to_date: '2026-12-13' };
+    expect(rangePayload({ ...base, driver_id: '', conductor_id: '' })).toMatchObject({ driver_id: null, conductor_id: null });
+    expect(rangePayload({ ...base, driver_id: '34', conductor_id: '' })).toMatchObject({ driver_id: 34, conductor_id: null });
+  });
+});

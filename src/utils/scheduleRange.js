@@ -23,8 +23,9 @@ export function rangePayload(form) {
   return {
     fleet_id: Number(form.fleet_id), // 2026-11-21 (user): the bus and route chosen for this schedule
     route_id: Number(form.route_id),
-    driver_id: Number(form.driver_id),
-    conductor_id: Number(form.conductor_id),
+    // 2026-12-05 (user: an 8-day range gave a server error): no crew chosen yet is null, never 0.
+    driver_id: form.driver_id ? Number(form.driver_id) : null,
+    conductor_id: form.conductor_id ? Number(form.conductor_id) : null,
     block_type: form.block_type,
     from_date: form.trip_date,
     to_date: form.to_date,
